@@ -111,6 +111,15 @@ impl TvPlayer {
         }
     }
 
+    /// The app's own sound, as a signal level from 0 to 1. The Mac's volume is left alone.
+    pub fn set_sound(&self, gain: f32, muted: bool) {
+        // SAFETY: main thread, as `self` can't leave it.
+        unsafe {
+            self.player.setVolume(gain);
+            self.player.setMuted(muted);
+        }
+    }
+
     pub fn timeline(&self) -> Option<Timeline> {
         // SAFETY: main thread, as `self` can't leave it.
         unsafe {

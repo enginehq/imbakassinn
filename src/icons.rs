@@ -26,3 +26,28 @@ pub static SUBTITLES: Icon = Icon {
     view: 24.0,
     body: r#"<rect x="2.500" y="5" width="19" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 15h5M14 15h4M6 11.500h2M11 11.500h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
 };
+pub static SOUND: Icon = Icon {
+    name: "sound",
+    view: 24.0,
+    body: r#"<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+pub static MUTED: Icon = Icon {
+    name: "muted",
+    view: 24.0,
+    body: r#"<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M16 9.500l5 5M21 9.500l-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+pub static PREVIOUS: Icon = Icon {
+    name: "previous",
+    view: 24.0,
+    body: r#"<path d="M14.500 6l-6 6l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static NEXT: Icon = Icon {
+    name: "next",
+    view: 24.0,
+    body: r#"<path d="M9.500 6l6 6l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static ACCOUNT: Icon = Icon {
+    name: "account",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="8.500" r="3.800" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.500 20a7.500 6.500 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
