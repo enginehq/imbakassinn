@@ -20,7 +20,7 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 .hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: clamp(2rem, 5vw, 5rem); padding: clamp(2rem, 5vw, 4.5rem) var(--edge) clamp(3rem, 7vw, 6rem) }
 h1 { font-size: clamp(1.6rem, 4.2vw, 4.4rem); font-weight: 800; font-stretch: 120%; line-height: 1.2; letter-spacing: -.02em }
 .hero h1 { white-space: nowrap }
-.lead { max-width: 34em; margin-top: 1.5rem; font-size: clamp(1.15rem, 1.5vw, 1.35rem) }
+.lead { max-width: 34em; text-wrap: pretty; margin-top: 1.5rem; font-size: clamp(1.15rem, 1.5vw, 1.35rem) }
 .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; margin-top: 2rem; font-size: 1.15rem }
 .needs { margin-top: 1rem; font-size: 1rem }
 /* Larger than its column, so it runs off the edge like a set that's too close. */
