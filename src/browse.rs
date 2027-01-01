@@ -10,7 +10,7 @@ use rune::{
 
 use crate::catalog::{self, Card, Panel, Part, Serie};
 use crate::settings::Watched;
-use crate::{State, blue, blue_button, minutes};
+use crate::{State, blue, blue_button, keep_picture, minutes};
 
 const CARD_W: f32 = 176.0;
 const GAP: f32 = 12.0;
@@ -112,6 +112,7 @@ pub fn search_field(s: &State) -> El {
             .on_input_key(|s: &mut State, key, tx: &mut Tx| {
                 let out = key.key == rune::Key::Escape;
                 if out {
+                    keep_picture(tx);
                     s.browse.back();
                     tx.blur();
                 }
@@ -213,7 +214,10 @@ fn front(s: &State, panels: &[Panel]) -> El {
                             let Some(w) = s.settings.watched.get(i) else { return el() };
                             let again = w.clone();
                             card(s, format!("watched-{}", w.episode.id), &w.title, &w.part, w.picture.as_ref(), Some(w))
-                                .on_press(move |s: &mut State| s.play_watched(&again))
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    keep_picture(tx);
+                                    s.play_watched(&again);
+                                })
                         },
                     ));
                 }
@@ -269,7 +273,10 @@ fn serie_head(s: &State, serie: &Serie) -> El {
         Some((part, again)) => {
             let what = if again { "Halda áfram" } else { "Spila" };
             let label = if serie.parts.len() > 1 { format!("{what}: {}", part.title) } else { what.into() };
-            blue_button("play-serie", &label).on_press(move |s: &mut State| s.play_from_page(&part))
+            blue_button("play-serie", &label).on_press(move |s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.play_from_page(&part);
+            })
         }
         None => text("Ekkert er á vefnum núna").font(small()).color(t.text_secondary),
     });
@@ -299,7 +306,10 @@ fn part_row(s: &State, serie: &Serie, part: &Part) -> El {
             .fill(if on { t.control_off } else { Color::srgba(0) }).hover(t.control_off)
             .child(picture(s, part.image.as_ref().or(serie.picture.as_ref()), 128.0, s.settings.place(&episode)))
             .child(words)
-            .on_press(move |s: &mut State| s.play_from_page(&play)),
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.play_from_page(&play);
+            }),
     )
 }
 

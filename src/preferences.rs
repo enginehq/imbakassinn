@@ -4,7 +4,7 @@ use rune::tok::{self, type_};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::settings::Settings;
-use crate::{GUIDE_W, State, blue, icon_button, icons};
+use crate::{GUIDE_W, State, blue, icon_button, icons, keep_picture};
 
 const KEYS: [(&str, &str); 11] = [
     ("Bil", "Spila eða gera hlé"),
@@ -46,7 +46,10 @@ pub fn view(s: &State) -> El {
             row().w_full().pl(8.0).items_center()
                 .child(text("Stillingar").font(type_::TITLE).color(t.text).grow(1.0))
                 .child(icon_button("close-settings", &icons::CLOSE, "Loka stillingum", t.text_secondary)
-                    .on_press(|s: &mut State| s.settings_open = false)),
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.settings_open = false;
+            })),
         )
         .child(switch("remember", "Muna síðustu stillingu", "Byrja á sömu stöð, með sama hljóðstyrk og texta.", set.remember, |s| &mut s.remember))
         .child(switch("resume", "Halda áfram með þætti", "Byrja þar sem þú hættir síðast.", set.resume, |s| &mut s.resume))

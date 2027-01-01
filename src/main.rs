@@ -417,7 +417,8 @@ impl State {
         }
     }
 
-    fn toggle_browse(&mut self) {
+    fn toggle_browse(&mut self, tx: &mut Tx) {
+        keep_picture(tx);
         if self.browse.open {
             self.browse.open = false;
         } else {
@@ -426,6 +427,7 @@ impl State {
     }
 
     fn toggle_full_screen(&mut self, tx: &mut Tx) {
+        keep_picture(tx);
         if self.mini.is_some() {
             self.toggle_mini(tx);
         }
@@ -436,6 +438,7 @@ impl State {
     }
 
     fn toggle_filled(&mut self, tx: &mut Tx) {
+        keep_picture(tx);
         if self.mini.is_some() {
             self.toggle_mini(tx);
         }
@@ -456,7 +459,7 @@ impl State {
     /// A small window above everything else, in the screen's bottom right corner.
     fn toggle_mini(&mut self, tx: &mut Tx) {
         let Some(p) = &self.player else { return };
-        tx.instant();
+        keep_picture(tx);
         if let Some(frame) = self.mini.take() {
             p.set_floating(false);
             tx.set_window_size_limits(Some(SMALLEST), None);
@@ -1031,8 +1034,15 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     true
 }
 
+/// For any press that changes the view around the picture. Rune would fade the new view in, and the
+/// video can't show through one that fades: it would be gone for most of a second.
+pub(crate) fn keep_picture(tx: &mut Tx) {
+    tx.instant();
+}
+
 /// Keys that no button or text field wanted.
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    keep_picture(tx);
     let clock = tx.clock();
     if key.is_command('f') && !key.mods.ctrl {
         s.browse.show();
@@ -1637,12 +1647,18 @@ fn header_buttons(s: &State, cx: &Cx<State>) -> El {
     };
     let mut left = row().h_full().items_center().gap(6.0).pl(cx.titlebar_inset().max(78.0));
     if on {
-        left = left.child(small("back", &icons::PREVIOUS, "Til baka", false).on_press(|s: &mut State| s.browse.back()));
+        left = left.child(small("back", &icons::PREVIOUS, "Til baka", false).on_press(|s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.browse.back();
+            }));
     }
     let browse = small("browse", &icons::BROWSE, "Skoða allt hjá RÚV", on).on_press(State::toggle_browse);
     left = left.child(browse).child(
         small("open-settings", &icons::SETTINGS, "Stillingar", s.settings_open)
-            .on_press(|s: &mut State| s.settings_open = !s.settings_open),
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.settings_open = !s.settings_open;
+            }),
     );
     if on { left.child(browse::search_field(s)) } else { left }
 }
@@ -1770,7 +1786,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .absolute(main_w - small_w - 16.0, main_h - small_h - 16.0)
                 .size(small_w, small_h).cursor(Cursor::Pointer).shadow(6.0, 20.0, Color::srgba(0x0000_0099))
                 .child(el().key("video").size(small_w, small_h).native_view_under(&s.video).inert())
-                .on_press(|s: &mut State| s.browse.open = false),
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                keep_picture(tx);
+                s.browse.open = false;
+            }),
         )
     } else {
         // The picture's own shape, so no black strips show around it, centred in a taller window.
