@@ -6,7 +6,10 @@
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSColor, NSView};
+use objc2_app_kit::{
+    NSColor, NSCursor, NSFloatingWindowLevel, NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowButton,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
+};
 use objc2_av_foundation::{
     AVMediaCharacteristicLegible, AVMediaSelectionGroup, AVPlayer, AVPlayerItem,
     AVPlayerItemStatus, AVPlayerTimeControlStatus, NSValueAVFoundationExtensions as _,
@@ -42,7 +45,7 @@ pub struct Timeline {
 pub struct TvPlayer {
     mtm: MainThreadMarker,
     player: Retained<AVPlayer>,
-    _view: Retained<AVPlayerView>,
+    view: Retained<AVPlayerView>,
     picker: Retained<AVRoutePickerView>,
     tv_volume: TvVolume,
     /// Held while playing, so the Mac doesn't fall asleep and cut the TV off.
@@ -84,8 +87,54 @@ impl TvPlayer {
             );
             attach(picker_slot, &picker);
 
-            Some(Self { mtm, player, _view: view, picker, tv_volume: TvVolume::default(), awake: None })
+            Some(Self { mtm, player, view, picker, tv_volume: TvVolume::default(), awake: None })
         }
+    }
+
+    fn window(&self) -> Option<Retained<NSWindow>> {
+        // The view may be out of the window, as it is while browsing. The button never is.
+        self.view.window().or_else(|| self.picker.window())
+    }
+
+    /// The window's frame and the free part of its screen, as `[x, y, w, h]` from the top left.
+    pub fn window_and_screen(&self) -> Option<([f64; 4], [f64; 4])> {
+        let window = self.window()?;
+        // AppKit counts from the bottom of the first screen.
+        let top = NSScreen::screens(self.mtm).firstObject()?.frame().size.height;
+        let flip = |r: objc2_foundation::NSRect| {
+            [r.origin.x, top - r.origin.y - r.size.height, r.size.width, r.size.height]
+        };
+        Some((flip(window.frame()), flip(window.screen()?.visibleFrame())))
+    }
+
+    /// Keeps the window above other apps, on every desktop.
+    pub fn set_floating(&self, on: bool) {
+        let Some(window) = self.window() else { return };
+        window.setLevel(if on { NSFloatingWindowLevel } else { NSNormalWindowLevel });
+        // A window can't both fill the screen itself and sit above other full-screen apps.
+        let mut behavior = window.collectionBehavior();
+        behavior.set(NSWindowCollectionBehavior::FullScreenPrimary, !on);
+        behavior.set(NSWindowCollectionBehavior::CanJoinAllSpaces, on);
+        behavior.set(NSWindowCollectionBehavior::FullScreenAuxiliary, on);
+        window.setCollectionBehavior(behavior);
+    }
+
+    /// The close, minimise and zoom buttons.
+    pub fn hide_window_buttons(&self, hide: bool) {
+        let Some(window) = self.window() else { return };
+        for button in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(button) = window.standardWindowButton(button).filter(|b| b.isHidden() != hide) {
+                button.setHidden(hide);
+            }
+        }
+    }
+
+    pub fn is_full_screen(&self) -> bool {
+        self.window().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen))
+    }
+
+    pub fn hide_pointer(&self) {
+        NSCursor::setHiddenUntilMouseMoves(true);
     }
 
     pub fn load(&self, url: &str) {

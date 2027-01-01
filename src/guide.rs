@@ -3,9 +3,11 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Channel {
     Ruv,
     Ruv2,
@@ -49,7 +51,7 @@ pub struct Programme {
     pub episode: Option<EpisodeId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpisodeId {
     pub serie: i64,
     pub id: String,
@@ -115,6 +117,26 @@ fn get(url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn get_bytes(url: &str, most: usize) -> Result<Vec<u8>, String> {
+    agent()
+        .get(url)
+        .call()
+        .and_then(|mut r| r.body_mut().with_config().limit(most as u64).read_to_vec())
+        .map_err(|e| e.to_string())
+}
+
+/// Asks the service behind RÚV's own site.
+pub fn ask(operation: &str, query: &str, variables: Value) -> Result<Value, String> {
+    let body = serde_json::json!({ "operationName": operation, "variables": variables, "query": query });
+    let answer = agent()
+        .post("https://www.ruv.is/gql/")
+        .header("content-type", "application/json")
+        .send(body.to_string())
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&answer).map_err(|e| e.to_string())
+}
+
 pub fn fetch_stream(channel: Channel) -> Result<Stream, String> {
     let body = get(&format!("https://geo.spilari.ruv.is/channel/{}", channel.slug()))?;
     serde_json::from_str(&body).map_err(|e| e.to_string())
@@ -123,22 +145,11 @@ pub fn fetch_stream(channel: Channel) -> Result<Stream, String> {
 pub fn fetch_episode(of: EpisodeId) -> Result<Episode, String> {
     const QUERY: &str = "query getSerie($serie: Int!, $id: [String!]) { Program(id: $serie) { \
                          episodes(limit: 1, id: { value: $id }) { id scope file } } }";
-    let body = serde_json::json!({
-        "operationName": "getSerie",
-        "variables": { "serie": of.serie, "id": [of.id] },
-        "query": QUERY,
-    });
-    let answer = agent()
-        .post("https://www.ruv.is/gql/")
-        .header("content-type", "application/json")
-        .send(body.to_string())
-        .and_then(|mut r| r.body_mut().read_to_string())
-        .map_err(|e| e.to_string())?;
-    parse_episode(&answer, &of.id)
+    let variables = serde_json::json!({ "serie": of.serie, "id": [of.id] });
+    parse_episode(&ask("getSerie", QUERY, variables)?, &of.id)
 }
 
-fn parse_episode(json: &str, id: &str) -> Result<Episode, String> {
-    let answer: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+fn parse_episode(answer: &Value, id: &str) -> Result<Episode, String> {
     let episodes = answer["data"]["Program"]["episodes"].clone();
     let episodes: Vec<Episode> = serde_json::from_value(episodes).unwrap_or_default();
     episodes.into_iter().find(|e| e.id == id).ok_or_else(|| "no such episode".into())
@@ -254,14 +265,14 @@ mod tests {
 
     #[test]
     fn reads_an_episode_with_and_without_a_video() {
-        let json = |file| {
-            format!(r#"{{"data":{{"Program":{{"episodes":[{{"id":"a1","scope":"Domestic","file":{file}}}]}}}}}}"#)
+        let json = |file: Option<&str>| {
+            serde_json::json!({ "data": { "Program": { "episodes": [{ "id": "a1", "scope": "Domestic", "file": file }] } } })
         };
-        let ready = parse_episode(&json(r#""https://x/a.m3u8""#), "a1").unwrap();
+        let ready = parse_episode(&json(Some("https://x/a.m3u8")), "a1").unwrap();
         assert!(ready.domestic_only() && ready.file.is_some());
-        assert_eq!(parse_episode(&json("null"), "a1").unwrap().file, None);
-        assert!(parse_episode(&json("null"), "b2").is_err());
-        assert!(parse_episode(r#"{"data":{"Program":null}}"#, "a1").is_err());
+        assert_eq!(parse_episode(&json(None), "a1").unwrap().file, None);
+        assert!(parse_episode(&json(None), "b2").is_err());
+        assert!(parse_episode(&serde_json::json!({ "data": { "Program": null } }), "a1").is_err());
     }
 
     #[test]

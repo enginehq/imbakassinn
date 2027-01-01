@@ -1,19 +1,21 @@
 [package]
 name = "imbakassinn"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Watch RÚV live on a TV over AirPlay"
 
 [dependencies]
+base64 = "0.23"
 block2 = "0.6"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["NSButton", "NSControl", "NSCursor", "NSGraphics", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
 objc2-av-kit = { version = "0.3", features = ["AVPlayerView", "AVRoutePickerView", "objc2-av-foundation"] }
 objc2-core-media = { version = "0.3", features = ["CMTime", "CMTimeRange"] }
-objc2-foundation = { version = "0.3", features = ["NSDictionary", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest"] }
+objc2-foundation = { version = "0.3", features = ["NSBundle", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotificationResponse", "UNNotification", "UNNotificationSound", "UNNotificationSettings", "bitflags"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKWebsiteDataStore", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 raw-window-handle = "0.6"
 rune = { git = "https://github.com/anomalyco/rune", rev = "4c9317d2d8e0eefbad38a148717edade71512a51" }

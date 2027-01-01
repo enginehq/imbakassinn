@@ -10,34 +10,31 @@ func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -
     NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: h), xRadius: r, yRadius: r)
 }
 
-/// On Apple's 1024 grid: an 824 tile with a margin around it, y pointing up.
+func fill(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ hex: Int) {
+    color(hex).setFill()
+    NSRect(x: x, y: y, width: w, height: h).fill()
+}
+
+/// An old TV test card, on Apple's 1024 grid: an 824 tile with a margin around it, y pointing up.
 func draw() {
-    let tile = box(100, 100, 824, 824, 186)
-    NSGradient(starting: color(0x17171A), ending: color(0x3A3A40))!.draw(in: tile, angle: 90)
+    let black = 0x111216, white = 0xF7F2E4
+    color(black).setFill()
+    box(100, 100, 824, 824, 186).fill()
 
-    // Stand, then the screen above it.
-    color(0xE8E8EC).setFill()
-    box(392, 262, 240, 36, 18).fill()
-    box(212, 346, 600, 384, 60).fill()
-    NSGradient(starting: color(0x0B6FB8), ending: color(0x3DB8F5))!
-        .draw(in: box(240, 374, 544, 328, 36), angle: 90)
-
-    let play = NSBezierPath()
-    play.move(to: NSPoint(x: 456, y: 446))
-    play.line(to: NSPoint(x: 456, y: 630))
-    play.line(to: NSPoint(x: 610, y: 538))
-    play.close()
-    play.lineWidth = 36
-    play.lineJoinStyle = .round
-    NSColor.white.set()
-    play.fill()
-    play.stroke()
-
-    // The live dot, cut out of the screen's corner.
-    color(0x2D2D32).setFill()
-    NSBezierPath(ovalIn: NSRect(x: 702, y: 620, width: 184, height: 184)).fill()
-    color(0xFF3B30).setFill()
-    NSBezierPath(ovalIn: NSRect(x: 730, y: 648, width: 128, height: 128)).fill()
+    NSGraphicsContext.saveGraphicsState()
+    NSBezierPath(ovalIn: NSRect(x: 200, y: 200, width: 624, height: 624)).addClip()
+    fill(200, 200, 624, 624, white)
+    // Each bar runs on under the next one, so no seam shows between them.
+    let bars = [white, 0xF7C927, 0x2CC0D4, 0x2FB35B, 0xDB429D, 0xE8412F, 0x2A49C8]
+    let bar = 624 / CGFloat(bars.count)
+    for (i, hex) in bars.enumerated() {
+        let x = 200 + CGFloat(i) * bar
+        fill(x, 424, 824 - x, 400, hex)
+    }
+    for i in [1, 3, 5] {
+        fill(200 + CGFloat(i) * bar, 340, bar, 84, black)
+    }
+    NSGraphicsContext.restoreGraphicsState()
 }
 
 func png(_ size: Int) -> Data {

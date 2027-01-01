@@ -51,3 +51,48 @@ pub static ACCOUNT: Icon = Icon {
     view: 24.0,
     body: r#"<circle cx="12" cy="8.500" r="3.800" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.500 20a7.500 6.500 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
 };
+pub static NEXT_EPISODE: Icon = Icon {
+    name: "next-episode",
+    view: 24.0,
+    body: r#"<path d="M5 5.500v13a1 1 0 0 0 1.500.86l10-6.500a1 1 0 0 0 0-1.720l-10-6.500A1 1 0 0 0 5 5.500z" fill="currentColor"/><path d="M19 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+pub static FULL_SCREEN: Icon = Icon {
+    name: "full-screen",
+    view: 24.0,
+    body: r#"<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static LEAVE_FULL_SCREEN: Icon = Icon {
+    name: "leave-full-screen",
+    view: 24.0,
+    body: r#"<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static MINI: Icon = Icon {
+    name: "mini",
+    view: 24.0,
+    body: r#"<path d="M10 18H5a1.500 1.500 0 0 1-1.500-1.500v-10A1.500 1.500 0 0 1 5 5h14a1.500 1.500 0 0 1 1.500 1.500V10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><rect x="12.500" y="12.500" width="9" height="7" rx="1.200" fill="currentColor"/>"#,
+};
+pub static LEAVE_MINI: Icon = Icon {
+    name: "leave-mini",
+    view: 24.0,
+    body: r#"<rect x="3.500" y="5" width="17" height="14" rx="1.500" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 14.500l7-5.500M10.500 9H15v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static BROWSE: Icon = Icon {
+    name: "browse",
+    view: 24.0,
+    body: r#"<path d="M4 5h7v6H4zM14 5h6v6h-6zM4 14h7v5H4zM14 14h6v5h-6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+};
+pub static SETTINGS: Icon = Icon {
+    name: "settings",
+    view: 24.0,
+    body: r#"<path d="M4 7h9M17.500 7H20M4 17h2.500M11 17h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="15.200" cy="7" r="2.300" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8.800" cy="17" r="2.300" fill="none" stroke="currentColor" stroke-width="1.6"/>"#,
+};
+pub static BELL: Icon = Icon {
+    name: "bell",
+    view: 24.0,
+    body: r#"<path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10.500 20.500h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+pub static CLOSE: Icon = Icon {
+    name: "close",
+    view: 24.0,
+    body: r#"<path d="M6.500 6.500l11 11M17.500 6.500l-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};

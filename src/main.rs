@@ -1,22 +1,31 @@
 //! Imbakassinn: RÚV live, with a button that sends it to a TV over AirPlay.
 
 mod account;
+mod browse;
+mod catalog;
 mod guide;
 mod icons;
 mod player;
+mod preferences;
+mod reminders;
+mod settings;
 mod tv_volume;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate, Utc};
 use account::{Account, Answer};
+use browse::Browse;
+use catalog::{Part, Pictures, Serie};
 use guide::{Channel, Episode, Programme, Stream};
 use player::{Playback, Timeline, TvPlayer};
+use settings::{Reminder, Settings, Watched};
 use tv_volume::Output;
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Color, Cursor, Cx, Drag, El, Icon, Latest, NativeView, Phase, PointerEvent, PopupItem, PopupMenu,
-    ScrollSpec, Tx, Waker, col, el, icon, row, text,
+    App, AppSpec, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, Latest, NativeView, Phase, PointerEvent,
+    PopupItem, PopupMenu, ScrollSpec, SurfaceFit, Tx, Waker, col, el, icon, row, text,
 };
 
 const TICK: Duration = Duration::from_secs(1);
@@ -35,18 +44,59 @@ const SKIP_S: f64 = 15.0;
 /// How long a seek may take before the player's own clock is trusted again.
 const SEEK_S: f64 = 3.0;
 
+/// How long the next episode waits, so there is time to say no.
+const NEXT_S: f64 = 10.0;
+/// How long the controls over the picture stay after the pointer stops.
+const CONTROLS_S: f64 = 2.5;
+/// A hand that just pressed still moves the pointer a little.
+const SHAKE: f32 = 12.0;
+const SAVE_S: f64 = 5.0;
+const VOLUME_STEP: f32 = 0.05;
+
+const SMALLEST: (f32, f32) = (720.0, 420.0);
+const MINI: (f32, f32) = (400.0, 225.0);
+const MINI_SMALLEST: (f32, f32) = (256.0, 144.0);
+const CONTROLS_H: f32 = 78.0;
+
 /// As thin as fits the window's own buttons, which sit centred in it.
 const HEADER_H: f32 = 32.0;
 const GUIDE_W: f32 = 270.0;
 const KNOB: f32 = 12.0;
 const SCRUB_H: f32 = 20.0;
 const TRACK_H: f32 = 4.0;
-const VOLUME_W: f32 = 130.0;
+const VOLUME_W: f32 = 96.0;
 
 /// A programme picked from the guide, played on demand instead of the live channel.
 struct Show {
     programme: Programme,
     step: Step,
+    /// The series it is part of, once RÚV has answered.
+    serie: Option<Serie>,
+    /// Where to start, until the video is ready to go there.
+    resume: Option<f64>,
+    ending: Option<Ending>,
+}
+
+/// The programme is over and another one follows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ending {
+    /// When it starts by itself, if it does.
+    next_at: Option<f64>,
+}
+
+impl Show {
+    fn new(programme: Programme) -> Self {
+        Self { programme, step: Step::Finding, serie: None, resume: None, ending: None }
+    }
+
+    fn part(&self) -> Option<&Part> {
+        self.serie.as_ref()?.part(&self.programme.episode.as_ref()?.id)
+    }
+
+    fn next(&self) -> Option<(&Serie, &Part)> {
+        let serie = self.serie.as_ref()?;
+        Some((serie, serie.after(&self.programme.episode.as_ref()?.id)?))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +159,26 @@ struct State {
     want_subtitles: Option<bool>,
     refresh_at: f64,
     retry_at: Option<f64>,
+    settings: Settings,
+    /// Where the settings are kept, and what was last written there. Tests have no file.
+    file: Option<PathBuf>,
+    saved: Settings,
+    save_at: f64,
+    settings_open: bool,
+    browse: Browse,
+    pictures: Option<Pictures>,
+    show_series: Latest<Result<Serie, String>>,
+    /// The window's frame from before it became a mini player.
+    mini: Option<[f32; 4]>,
+    /// The width the window is growing back to from a mini player, and when to stop waiting for it.
+    growing: Option<(f32, f64)>,
+    clock: f64,
+    /// The controls over the picture, in full screen and the mini player.
+    controls_until: f64,
+    controls_shown: bool,
+    /// Put away by a press on the picture, and where, until the pointer leaves that spot.
+    controls_away: Option<(f32, f32)>,
+    pointer: (f32, f32),
 }
 
 impl State {
@@ -150,6 +220,21 @@ impl State {
             want_subtitles: None,
             refresh_at: REFRESH_S,
             retry_at: None,
+            settings: Settings::default(),
+            file: None,
+            saved: Settings::default(),
+            save_at: 0.0,
+            settings_open: false,
+            browse: Browse::default(),
+            pictures: None,
+            show_series: Latest::default(),
+            mini: None,
+            growing: None,
+            clock: 0.0,
+            controls_until: 0.0,
+            controls_shown: false,
+            controls_away: None,
+            pointer: (0.0, 0.0),
         }
     }
 
@@ -166,7 +251,10 @@ impl State {
 
     fn play(&mut self, programme: Programme) {
         let Some(episode) = programme.episode.clone() else { return };
-        self.show = Some(Show { programme, step: Step::Finding });
+        let mut show = Show::new(programme);
+        show.resume = self.settings.place(&episode).map(|w| w.at);
+        self.show = Some(show);
+        self.show_series.request(episode.serie, catalog::fetch_serie);
         self.unlocking_live = None;
         self.retry_at = None;
         self.playback = Playback::Loading;
@@ -177,6 +265,193 @@ impl State {
             p.unload();
         }
         self.episodes.request(episode, guide::fetch_episode);
+    }
+
+    fn play_part(&mut self, serie: Serie, part: &Part) {
+        self.play(Programme {
+            start: DateTime::UNIX_EPOCH,
+            end: DateTime::UNIX_EPOCH + chrono::Duration::seconds(part.duration as i64),
+            title: serie.title.clone(),
+            description: if part.description.trim().is_empty() { &serie.description } else { &part.description }.clone(),
+            domestic_only: part.scope.eq_ignore_ascii_case("domestic"),
+            episode: Some(serie.episode(part)),
+        });
+        if let Some(show) = &mut self.show {
+            show.serie = Some(serie);
+        }
+    }
+
+    fn play_watched(&mut self, watched: &Watched) {
+        self.browse.open = false;
+        self.play(Programme {
+            start: DateTime::UNIX_EPOCH,
+            end: DateTime::UNIX_EPOCH,
+            title: watched.title.clone(),
+            description: String::new(),
+            domestic_only: false,
+            episode: Some(watched.episode.clone()),
+        });
+    }
+
+    fn play_next(&mut self) {
+        if let Some((serie, part)) = self.show.as_ref().and_then(Show::next) {
+            let (serie, part) = (serie.clone(), part.clone());
+            self.play_part(serie, &part);
+        }
+    }
+
+    /// Goes to where the viewer stopped last time, keeps the place, and notices the end.
+    fn follow_show(&mut self, clock: f64) {
+        let (Some(show), Some(t)) = (&mut self.show, self.timeline) else { return };
+        if show.step != Step::Playing || self.playback == Playback::Loading {
+            return;
+        }
+        if let Some(to) = show.resume.take() {
+            return self.seek(to, clock);
+        }
+        if let Some(episode) = show.programme.episode.clone() {
+            let part = show.part();
+            let picture = part.and_then(|p| p.image.clone()).or_else(|| show.serie.as_ref()?.picture.clone());
+            self.settings.watch(Watched {
+                episode,
+                title: show.programme.title.clone(),
+                part: part.map(|p| p.title.clone()).unwrap_or_default(),
+                picture,
+                at: t.at,
+                length: t.end,
+            });
+        }
+        let over = self.playback == Playback::Paused && t.at >= t.end - 1.0;
+        if !over || show.next().is_none() {
+            show.ending = None;
+            return;
+        }
+        let next_at = self.settings.play_next.then_some(clock + NEXT_S);
+        let ending = show.ending.get_or_insert(Ending { next_at });
+        if ending.next_at.is_some_and(|at| clock >= at) {
+            self.play_next();
+        }
+    }
+
+    fn stay(&mut self) {
+        if let Some(show) = &mut self.show {
+            show.ending = Some(Ending { next_at: None });
+        }
+    }
+
+    fn toggle_reminder(&mut self, start: DateTime<Utc>, title: &str) {
+        let reminder = Reminder { channel: self.channel, start, title: title.to_owned() };
+        if self.settings.reminder(self.channel, start).is_some() {
+            reminders::remove(&reminder);
+            self.settings.reminders.retain(|r| r.id() != reminder.id());
+        } else {
+            reminders::add(&reminder);
+            self.settings.reminders.push(reminder);
+        }
+    }
+
+    fn watch_live(&mut self, channel: Channel, clock: f64) {
+        self.browse.open = false;
+        if self.channel == channel {
+            self.go_live(clock);
+        } else {
+            self.select(channel);
+        }
+    }
+
+    fn follow_reminders(&mut self, clock: f64) {
+        let pressed = reminders::take_pressed()
+            .and_then(|id| Channel::ALL.into_iter().find(|c| id.rsplit_once('-').is_some_and(|(slug, _)| slug == c.slug())));
+        let now = self.now;
+        let due = self.settings.reminders.iter().find(|r| r.start <= now).cloned();
+        if due.is_some() {
+            self.settings.reminders.retain(|r| r.start > now);
+        }
+        // One from long ago, when the app was closed, is no reason to change the channel.
+        let due = due.filter(|r| self.settings.follow_reminders && now - r.start < chrono::Duration::minutes(5));
+        if let Some(channel) = pressed.or(due.map(|r| r.channel)) {
+            self.watch_live(channel, clock);
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(file) = &self.file else { return };
+        if self.settings.remember {
+            self.settings.channel = self.channel;
+            (self.settings.volume, self.settings.muted) = (self.volume, self.muted);
+            self.settings.subtitles = self.want_subtitles;
+        }
+        if self.settings != self.saved {
+            if let Err(why) = self.settings.write(file) {
+                eprintln!("could not save the settings: {why}");
+            }
+            self.saved = self.settings.clone();
+        }
+    }
+
+    fn toggle_browse(&mut self) {
+        if self.browse.open {
+            self.browse.open = false;
+        } else {
+            self.browse.show();
+        }
+    }
+
+    fn toggle_full_screen(&mut self, tx: &mut Tx) {
+        if self.mini.is_some() {
+            self.toggle_mini(tx);
+        }
+        self.browse.open = false;
+        self.settings_open = false;
+        self.show_controls(tx.clock());
+        tx.toggle_full_screen();
+    }
+
+    /// A small window above everything else, in the screen's bottom right corner.
+    fn toggle_mini(&mut self, tx: &mut Tx) {
+        let Some(p) = &self.player else { return };
+        tx.instant();
+        if let Some(frame) = self.mini.take() {
+            p.set_floating(false);
+            tx.set_window_size_limits(Some(SMALLEST), None);
+            tx.set_window_frame(frame);
+            self.growing = Some((frame[2], tx.clock() + 1.0));
+            return;
+        }
+        let Some((window, screen)) = p.window_and_screen().filter(|_| !p.is_full_screen()) else { return };
+        let (w, h) = MINI;
+        p.set_floating(true);
+        self.mini = Some(window.map(|v| v as f32));
+        self.show_controls(tx.clock());
+        let [x, y, screen_w, screen_h] = screen.map(|v| v as f32);
+        tx.set_window_size_limits(Some(MINI_SMALLEST), None);
+        tx.set_window_frame([x + screen_w - w - 20.0, y + screen_h - h - 20.0, w, h]);
+    }
+
+    /// The controls come back when the pointer moves over the picture.
+    fn pointer_moved(&mut self, (x, y): (f32, f32), clock: f64) {
+        self.pointer = (x, y);
+        if self.controls_away.is_none_or(|from| (x - from.0).hypot(y - from.1) > SHAKE) {
+            self.show_controls(clock);
+        }
+    }
+
+    fn show_controls(&mut self, clock: f64) {
+        self.controls_away = None;
+        self.controls_until = clock + CONTROLS_S;
+        self.controls_shown = true;
+    }
+
+    /// A press on the picture puts the controls away, even when paused, or brings them back.
+    fn press_picture(&mut self, clock: f64) {
+        if !self.controls_shown {
+            return self.show_controls(clock);
+        }
+        self.controls_away = Some(self.pointer);
+        self.controls_shown = false;
+        if let Some(p) = &self.player {
+            p.hide_pointer();
+        }
     }
 
     /// From the start of what is on now, as far back as the live timeline reaches.
@@ -484,6 +759,11 @@ impl State {
         }
     }
 
+    fn step_volume(&mut self, by: f32) {
+        // From silence it starts at the bottom, not where it was before muting.
+        self.set_level(self.level() + by);
+    }
+
     fn toggle_mute(&mut self) {
         let silent = self.is_silent();
         if self.output.is_some() {
@@ -508,12 +788,22 @@ impl State {
 
     fn start(&mut self) {
         self.player = TvPlayer::new(&self.video, &self.picker);
+        self.file = Settings::path();
+        self.settings = self.file.as_deref().map(Settings::read).unwrap_or_default();
+        self.saved = self.settings.clone();
+        if self.settings.remember {
+            self.channel = self.settings.channel;
+            self.want_subtitles = self.settings.subtitles;
+            self.set_sound(self.settings.volume, self.settings.muted);
+        }
         self.request_stream();
         self.request_schedule();
     }
 }
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.clock = clock;
+    s.browse.poll(clock, tx);
     if s.player.is_none() {
         return false;
     }
@@ -532,6 +822,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(episode) = s.episodes.take() {
         s.found(episode);
+    }
+    if let Some(Ok(serie)) = s.show_series.take()
+        && let Some(show) = s.show.as_mut().filter(|s| s.programme.episode.as_ref().is_some_and(|e| e.serie == serie.id))
+    {
+        show.serie = Some(serie);
     }
     let answers = s.account.as_mut().map(Account::poll).unwrap_or_default();
     for answer in answers {
@@ -595,8 +890,66 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     s.now = Utc::now();
+    s.follow_show(clock);
+    s.follow_reminders(clock);
     s.follow_guide(tx);
+    let wanted = clock < s.controls_until || s.dragging.is_some() || s.playback == Playback::Paused;
+    let shown = wanted && s.controls_away.is_none();
+    if s.controls_shown && !shown && let Some(p) = s.player.as_ref().filter(|p| p.is_full_screen()) {
+        p.hide_pointer();
+    }
+    s.controls_shown = shown;
+    if let Some(p) = &s.player {
+        p.hide_window_buttons(s.mini.is_some());
+    }
+    if clock >= s.save_at {
+        s.save_at = clock + SAVE_S;
+        s.save();
+    }
     true
+}
+
+/// Keys that no button or text field wanted.
+fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let clock = tx.clock();
+    if key.is_command('f') && !key.mods.ctrl {
+        s.browse.show();
+        tx.focus_when_shown("search", false);
+        return true;
+    }
+    if key.is_command(',') {
+        s.settings_open = !s.settings_open;
+        return true;
+    }
+    if key.mods.cmd || key.mods.ctrl || key.mods.alt {
+        return false;
+    }
+    s.show_controls(clock);
+    match &key.key {
+        Key::Left => s.skip(-SKIP_S, clock),
+        Key::Right => s.skip(SKIP_S, clock),
+        Key::Up => s.step_volume(VOLUME_STEP),
+        Key::Down => s.step_volume(-VOLUME_STEP),
+        Key::Escape if s.mini.is_some() => s.toggle_mini(tx),
+        Key::Escape if s.settings_open => s.settings_open = false,
+        Key::Escape if s.browse.open => s.browse.back(),
+        Key::Escape => tx.set_full_screen(false),
+        Key::Text(text) => match text.to_lowercase().as_str() {
+            " " | "k" => s.toggle(),
+            "m" => s.toggle_mute(),
+            "l" => s.go_live(clock),
+            "n" => s.play_next(),
+            "f" => s.toggle_full_screen(tx),
+            "p" => s.toggle_mini(tx),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn minutes(seconds: f64) -> String {
+    format!("{} mín.", (seconds / 60.0).round().max(1.0))
 }
 
 fn local_time(t: DateTime<Utc>) -> String {
@@ -621,9 +974,28 @@ fn red() -> Color {
     Color::srgb(0xff3b30)
 }
 
+/// The help of a button, with the key that does the same.
+fn help_with_key(button: &str, help: &str) -> String {
+    let key = match button {
+        "play" => "Bil",
+        "rewind" => "←",
+        "forward" => "→",
+        "mute" => "M",
+        "live" => "L",
+        "next-episode" => "N",
+        "mini" => "P",
+        "full-screen" => "F",
+        "browse" => "⌘F",
+        "open-settings" | "close-settings" => "⌘,",
+        "back" => "Esc",
+        _ => return help.to_owned(),
+    };
+    format!("{help} ({key})")
+}
+
 fn icon_button(key: &'static str, glyph: &'static Icon, help: &str, color: Color) -> El {
     let t = tok::theme(true);
-    el().key(key).role("button").label(help).help(help).help_above().focusable(true)
+    el().key(key).role("button").label(help).help(help_with_key(key, help)).help_above().focusable(true)
         .size(34.0, 34.0).center().radius(8.0).hover(t.control_off).press(t.control_off)
         .cursor(Cursor::Pointer)
         .child(icon(glyph, 22.0).color(color))
@@ -721,7 +1093,7 @@ fn live_button(s: &State) -> El {
     let t = tok::theme(true);
     let live = s.is_live();
     let help = if live { "Þú horfir á beina útsendingu" } else { "Fara í beina útsendingu" };
-    row().key("live").role("button").label(help).help(help).help_above().focusable(true)
+    row().key("live").role("button").label(help).help(help_with_key("live", help)).help_above().focusable(true)
         .h(28.0).px(8.0).gap(6.0).items_center().radius(8.0).hover(t.control_off)
         .cursor(Cursor::Pointer)
         .child(el().size(8.0, 8.0).radius(4.0).fill(if live { red() } else { t.text_secondary }))
@@ -745,7 +1117,7 @@ fn account_menu(tx: &mut Tx) {
     });
 }
 
-fn controls(s: &State, cx: &Cx<State>) -> El {
+fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
     let t = tok::theme(true);
     let programme = match &s.show {
         Some(show) => Some(&show.programme),
@@ -766,6 +1138,9 @@ fn controls(s: &State, cx: &Cx<State>) -> El {
             name = name.help(p.description.trim()).help_above();
         }
         title = title.child(name);
+        if let Some(part) = s.show.as_ref().and_then(Show::part).filter(|part| !part.title.is_empty()) {
+            title = title.child(text(part.title.clone()).font(type_::LABEL).color(t.text_secondary).truncate().shrink());
+        }
         if let Some(t) = s.timeline.filter(|_| s.show.is_some()) {
             let place = format!("{} / {}", length(t.at), length(t.end));
             title = title.child(text(place).font(type_::MONO_CAPTION).color(tok::theme(true).text_secondary));
@@ -796,9 +1171,15 @@ fn controls(s: &State, cx: &Cx<State>) -> El {
 
     let mut buttons = row().w_full().gap(4.0).items_center()
         .child(play.on_press(State::toggle))
-        .child(skip_button("back", &icons::BACK, "Til baka um 15 sekúndur", -SKIP_S))
-        .child(skip_button("forward", &icons::FORWARD, "Áfram um 15 sekúndur", SKIP_S))
-        .child(sound.on_press(State::toggle_mute))
+        .child(skip_button("rewind", &icons::BACK, "Til baka um 15 sekúndur", -SKIP_S))
+        .child(skip_button("forward", &icons::FORWARD, "Áfram um 15 sekúndur", SKIP_S));
+    if let Some((_, part)) = s.show.as_ref().and_then(Show::next) {
+        buttons = buttons.child(
+            icon_button("next-episode", &icons::NEXT_EPISODE, &format!("Næst: {}", part.title), t.text)
+                .on_press(State::play_next),
+        );
+    }
+    buttons = buttons.child(sound.on_press(State::toggle_mute))
         .child(volume_bar(s))
         .child(title);
     if s.geoblock && s.account.is_some() {
@@ -817,6 +1198,19 @@ fn controls(s: &State, cx: &Cx<State>) -> El {
             icon_button("subtitles", &icons::SUBTITLES, help, color).on_press(State::toggle_subtitles),
         );
     }
+    if full {
+        buttons = buttons.child(
+            icon_button("full-screen", &icons::LEAVE_FULL_SCREEN, "Hætta í öllum skjánum", t.text)
+                .on_press(State::toggle_full_screen),
+        );
+    } else {
+        buttons = buttons
+            .child(icon_button("mini", &icons::MINI, "Lítill gluggi", t.text).on_press(State::toggle_mini))
+            .child(
+                icon_button("full-screen", &icons::FULL_SCREEN, "Allur skjárinn", t.text)
+                    .on_press(State::toggle_full_screen),
+            );
+    }
     buttons = buttons.child(el().key("airplay").size(34.0, 34.0).native_view(&s.picker));
 
     col().w_full().px(12.0).pt(8.0).pb(8.0).gap(2.0)
@@ -826,7 +1220,7 @@ fn controls(s: &State, cx: &Cx<State>) -> El {
 
 fn arrow(key: &'static str, glyph: &'static Icon, help: &str) -> El {
     let t = tok::theme(true);
-    el().key(key).role("button").label(help).help(help).focusable(true)
+    el().key(key).role("button").label(help).help(help_with_key(key, help)).focusable(true)
         .size(22.0, 22.0).center().radius(6.0).hover(t.control_off).press(t.control_off)
         .cursor(Cursor::Pointer)
         .child(icon(glyph, 16.0).color(t.text_secondary))
@@ -926,6 +1320,7 @@ fn sign_in_panel() -> El {
 fn programme_row(s: &State, p: &Programme, on: bool) -> El {
     let t = tok::theme(true);
     let start = p.start;
+    let reminder = s.settings.reminder(s.channel, start).is_some();
     let mut words = col().grow(1.0).shrink().gap(4.0)
         .child(text(p.title.clone()).font(type_::BODY).color(t.text).wrap());
     if s.open == Some(start) {
@@ -958,9 +1353,21 @@ fn programme_row(s: &State, p: &Programme, on: bool) -> El {
                 blue_button("play-show", "Horfa í beinni")
                     .on_press(|s: &mut State, tx: &mut Tx| s.go_live(tx.clock()))
             });
+        } else {
+            let label = if reminder { "Hætta við áminningu" } else { "Minna mig á" };
+            let title = p.title.clone();
+            words = words.child(
+                blue_button("remind", label).on_press(move |s: &mut State| s.toggle_reminder(start, &title)),
+            );
+            if reminder && reminders::refused() {
+                words = words.child(
+                    text("Slökkt er á tilkynningum frá Imbakassanum. Kveiktu á þeim í Kerfisstillingum.")
+                        .font(rune::TextStyle::new(11.0, 400.0)).color(t.text_secondary).wrap(),
+                );
+            }
         }
     }
-    row().key(start.to_rfc3339()).w_full().px(8.0).py(7.0).gap(10.0).radius(8.0).items_start()
+    let mut line = row().key(start.to_rfc3339()).w_full().px(8.0).py(7.0).gap(10.0).radius(8.0).items_start()
         .role("button").label(p.title.clone()).cursor(Cursor::Pointer)
         .fill(if on { t.control_off } else { Color::srgba(0) })
         .opacity(if p.end <= s.watching() && !on && s.open != Some(start) { 0.5 } else { 1.0 })
@@ -968,10 +1375,137 @@ fn programme_row(s: &State, p: &Programme, on: bool) -> El {
         .child(words)
         .on_press(move |s: &mut State| {
             s.open = if s.open == Some(start) { None } else { Some(start) };
-        })
+        });
+    if reminder {
+        line = line.child(icon(&icons::BELL, 14.0).color(blue()));
+    }
+    line
+}
+
+/// Where the picture goes: the video, or what stands in for it.
+fn picture(s: &State, w: f32, h: f32) -> El {
+    let video = match &s.show {
+        Some(Show { step: Step::Locked(_), .. }) => sign_in_panel(),
+        // Under the canvas, so the controls can lie over it.
+        _ => el().key("video").native_view_under(&s.video).inert(),
+    };
+    let video = video.size(w, h);
+    match &s.show {
+        // Over the video and not in its place, as AirPlay may stop when its view goes.
+        Some(show) if show.ending.is_some() => el().size(w, h).child(el().absolute(0.0, 0.0).child(video))
+            .child(next_panel(s, show, w).absolute(0.0, 0.0).size(w, h)),
+        _ => video,
+    }
+}
+
+/// Offers the next episode when one ends.
+fn next_panel(s: &State, show: &Show, w: f32) -> El {
+    let t = tok::theme(true);
+    let panel = col().key("next-panel").fill(Color::srgb(0x000000)).center().gap(12.0).px(16.0);
+    let (Some((serie, part)), Some(ending)) = (show.next(), show.ending) else { return panel };
+    let what = match ending.next_at {
+        Some(at) => format!("Næsti þáttur byrjar eftir {} s", (at - s.clock).ceil().max(0.0)),
+        None => "Næsti þáttur".into(),
+    };
+    let mut buttons = row().gap(10.0).child(blue_button("play-next", "Spila núna").on_press(State::play_next));
+    if ending.next_at.is_some() {
+        buttons = buttons.child(
+            blue_button("stay", "Hætta við").fill(t.control_off).on_press(State::stay),
+        );
+    }
+    let mut panel = panel;
+    if let (Some(address), Some(pictures)) = (part.image.as_ref().or(serie.picture.as_ref()), &s.pictures)
+        && w > 500.0
+    {
+        let image = pictures.get(address, 640);
+        panel = panel.child(el().size(320.0, 180.0).clip_rounded(8.0).pixels_fit(image.pixels(), SurfaceFit::Fill));
+    }
+    panel
+        .child(text(what).font(type_::LABEL).color(t.text_secondary))
+        .child(text(part.title.clone()).font(type_::TITLE).color(t.text).truncate())
+        .child(buttons)
+}
+
+/// Nothing but the picture, with the controls over it while the pointer moves.
+fn full_view(s: &State, cx: &mut Cx<State>) -> El {
+    let (w, h) = cx.window_size();
+    let mut root = el().key("full").w_full().h_full().fill(Color::srgb(0x000000))
+        .on_pointer_move_local(|s: &mut State, at, tx| s.pointer_moved((at.x, at.y), tx.clock()))
+        .child(
+            el().key("picture").absolute(0.0, 0.0).size(w, h).child(picture(s, w, h))
+                .on_press(|s: &mut State, tx: &mut Tx| s.press_picture(tx.clock())),
+        );
+    if s.controls_shown {
+        root = root.child(
+            el().key("over").absolute(0.0, h - CONTROLS_H).size(w, CONTROLS_H).fill(Color::srgba(0x1414_14d9))
+                .child(controls(s, cx, true))
+                // So that a near miss of a button doesn't put them away.
+                .on_press(|_: &mut State| {}),
+        );
+    }
+    root
+}
+
+/// The mini player. Dragging the picture moves the window.
+fn mini_view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = tok::theme(true);
+    let (w, h) = cx.window_size();
+    let mut root = el().key("small").w_full().h_full().fill(Color::srgb(0x000000)).window_drag_only()
+        .on_pointer_move_local(|s: &mut State, at, tx| s.pointer_moved((at.x, at.y), tx.clock()))
+        .child(el().absolute(0.0, 0.0).size(w, h).child(picture(s, w, h)));
+    if s.controls_shown {
+        let play = if s.playback == Playback::Paused {
+            icon_button("play", &icons::PLAY, "Spila", t.text)
+        } else {
+            icon_button("play", &icons::PAUSE, "Gera hlé", t.text)
+        };
+        let sound = if s.is_silent() {
+            icon_button("mute", &icons::MUTED, "Kveikja á hljóði", t.text)
+        } else {
+            icon_button("mute", &icons::SOUND, "Slökkva á hljóði", t.text)
+        };
+        root = root.child(
+            row().key("over").absolute(0.0, h - 42.0).size(w, 42.0).px(6.0).gap(4.0).items_center()
+                .fill(Color::srgba(0x1414_14d9))
+                .child(play.on_press(State::toggle))
+                .child(sound.on_press(State::toggle_mute))
+                .child(el().grow(1.0))
+                .child(icon_button("mini", &icons::LEAVE_MINI, "Stór gluggi", t.text).on_press(State::toggle_mini)),
+        );
+    }
+    root
+}
+
+/// Takes the place of the schedule's tabs while browsing, as the schedule is hidden then.
+fn header_buttons(s: &State, cx: &Cx<State>) -> El {
+    let t = tok::theme(true);
+    let on = s.browse.open;
+    let small = |key, glyph, help: &str, on: bool| {
+        arrow(key, glyph, help).fill(if on { t.control_off } else { Color::srgba(0) })
+    };
+    let mut left = row().h_full().items_center().gap(6.0).pl(cx.titlebar_inset().max(78.0));
+    if on {
+        left = left.child(small("back", &icons::PREVIOUS, "Til baka", false).on_press(|s: &mut State| s.browse.back()));
+    }
+    let browse = small("browse", &icons::BROWSE, "Skoða allt hjá RÚV", on).on_press(State::toggle_browse);
+    left = left.child(browse).child(
+        small("open-settings", &icons::SETTINGS, "Stillingar", s.settings_open)
+            .on_press(|s: &mut State| s.settings_open = !s.settings_open),
+    );
+    if on { left.child(browse::search_field(s)) } else { left }
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // So that space keeps meaning pause after a button was clicked.
+    cx.keyboard_focus_only();
+    // Rune may leave the schedule out if it is first drawn while the window is still growing.
+    let growing = s.growing.is_some_and(|(width, until)| s.clock < until && cx.window_size().0 + 1.0 < width);
+    if s.mini.is_some() || growing {
+        return mini_view(s, cx);
+    }
+    if cx.is_full_screen() && !s.browse.open && !s.settings_open {
+        return full_view(s, cx);
+    }
     let t = tok::theme(true);
     let watching = s.watching();
 
@@ -1003,7 +1537,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(State::toggle_calendar),
         )
         .child(day_button("next-day", &icons::NEXT, "Næsti dagur", 1));
-    let header = row().w_full().h(HEADER_H).window_drag().child(el().grow(1.0)).child(tabs);
+    let header = row().w_full().h(HEADER_H).window_drag().child(header_buttons(s, cx)).child(el().grow(1.0));
+    let header = if s.browse.open || s.settings_open { header } else { header.child(tabs) };
 
     let (programmes, note) = match (s.day, &s.day_programmes) {
         (None, _) if s.programmes.is_empty() && s.schedule_error => (&[][..], "Dagskrá næst ekki"),
@@ -1019,7 +1554,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // Keyed by day, so another day opens from its top.
     let mut list = col().key(format!("guide-{day}")).w(GUIDE_W).grow(1.0).shrink().px(8.0).py(4.0).gap(2.0)
-        .scroll(ScrollSpec { stick_bottom: false });
+        .scroll(ScrollSpec { stick_bottom: false })
+        // It starts from its top each time it comes back, as after full screen.
+        .on_mount(|s: &mut State, tx: &mut Tx| {
+            s.scrolled_to = None;
+            s.follow_guide(tx);
+        });
     for (i, p) in programmes.iter().enumerate() {
         list = list.child(programme_row(s, p, Some(i) == current));
     }
@@ -1034,22 +1574,36 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         side = side.child(calendar(month, day, today));
     }
 
-    // The picture's own shape, so no black strips show around it, centred in a taller window.
-    let video = if matches!(&s.show, Some(Show { step: Step::Locked(_), .. })) {
-        sign_in_panel()
+    let main = if s.browse.open {
+        let mut pages = el().key("pages").w_full().grow(1.0).shrink()
+            .child(col().w_full().h_full().child(browse::view(s, cx)));
+        // What is playing stays in sight, and a press goes back to it.
+        if let Some([w, h]) = cx.layout_size("pages") {
+            let (small_w, small_h) = (208.0, 117.0);
+            pages = pages.child(
+                el().key("preview").role("button").label("Aftur í myndina").absolute(w - small_w - 16.0, h - small_h - 16.0)
+                    .size(small_w, small_h).cursor(Cursor::Pointer).shadow(6.0, 20.0, Color::srgba(0x0000_0099))
+                    .child(el().key("video").size(small_w, small_h).native_view_under(&s.video).inert())
+                    .on_press(|s: &mut State| s.browse.open = false),
+            );
+        }
+        pages
     } else {
-        el().key("video").w_full().native_view(&s.video)
+        // The picture's own shape, so no black strips show around it, centred in a taller window.
+        let video = match cx.layout_size("stage") {
+            Some([w, h]) => picture(s, w, h.min(w * 9.0 / 16.0)),
+            None => picture(s, 0.0, 0.0).w_full().grow(1.0),
+        };
+        col().key("stage").w_full().grow(1.0).justify_center().child(video)
     };
-    let video = match cx.layout_size("stage") {
-        Some([w, h]) => video.h(h.min(w * 9.0 / 16.0)),
-        None => video.grow(1.0),
-    };
-    let stage = col().key("stage").w_full().grow(1.0).justify_center().child(video);
-    col().w_full().h_full().fill(Color::srgb(0x1f1f1f)).child(header).child(
-        row().w_full().grow(1.0)
-            .child(col().h_full().grow(1.0).shrink().child(stage).child(controls(s, cx)))
-            .child(side.child(list)),
-    )
+    let mut body = row().w_full().grow(1.0).shrink()
+        .child(col().h_full().grow(1.0).shrink().child(main).child(controls(s, cx, false)));
+    if s.settings_open {
+        body = body.child(col().w(GUIDE_W).h_full().child(preferences::view(s)));
+    } else if !s.browse.open {
+        body = body.child(side.child(list));
+    }
+    col().w_full().h_full().fill(Color::srgb(0x1f1f1f)).child(header).child(body)
 }
 
 #[cfg(debug_assertions)]
@@ -1066,6 +1620,64 @@ fn sample(s: &mut State) {
     s.playback = Playback::Playing;
     s.subtitles = Some(false);
     s.timeline = Some(Timeline { start: 0.0, end: 7200.0, at: 7199.0 });
+}
+
+#[cfg(debug_assertions)]
+fn sample_serie() -> Serie {
+    let part = |n: i32| Part {
+        id: format!("e{n}"),
+        title: format!("Þáttur {n} af 8"),
+        description: "Íslensk dramaþáttaröð um fólk sem leitar að betra lífi.".into(),
+        duration: 2900.0,
+        scope: "Global".into(),
+        image: None,
+    };
+    Serie {
+        id: 1,
+        title: "Elixír".into(),
+        description: "Íslensk dramaþáttaröð um fólk sem leitar að betra lífi og finnur það á óvæntum stað.".into(),
+        picture: None,
+        parts: (1..=8).map(part).collect(),
+        newest_first: false,
+    }
+}
+
+#[cfg(debug_assertions)]
+fn sample_watched() -> Watched {
+    Watched {
+        episode: guide::EpisodeId { serie: 1, id: "e2".into() },
+        title: "Elixír".into(),
+        part: "Þáttur 2 af 8".into(),
+        picture: None,
+        at: 1200.0,
+        length: 2900.0,
+    }
+}
+
+#[cfg(debug_assertions)]
+fn sample_panels() -> Vec<catalog::Panel> {
+    let card = |n: i64| catalog::Card {
+        serie: n,
+        title: format!("Áramótaskaupið {n}"),
+        description: "Grínannáll ársins.".into(),
+        picture: None,
+    };
+    ["Hlaðborð", "Áramót", "Íþróttir"]
+        .iter()
+        .enumerate()
+        .map(|(i, title)| catalog::Panel { title: (*title).into(), cards: (1..12).map(|n| card(i as i64 * 20 + n)).collect() })
+        .collect()
+}
+
+/// The first episode of a series, playing.
+#[cfg(debug_assertions)]
+fn sample_show(s: &mut State) {
+    let serie = sample_serie();
+    let first = serie.parts[0].clone();
+    s.play_part(serie, &first);
+    s.show.as_mut().unwrap().step = Step::Playing;
+    s.playback = Playback::Playing;
+    s.timeline = Some(Timeline { start: 0.0, end: 2900.0, at: 600.0 });
 }
 
 /// Pictures without a window: `cargo run -- --snap out.png --scene behind`.
@@ -1097,28 +1709,70 @@ const SCENES: &[(&str, fn(&mut State))] = &[
         programme.episode = Some(guide::EpisodeId { serie: 1, id: "a1".into() });
         s.programmes[0] = programme.clone();
         s.open = Some(programme.start);
-        s.show = Some(Show { programme, step: Step::Locked("https://x/a.m3u8".into()) });
+        s.show = Some(Show { step: Step::Locked("https://x/a.m3u8".into()), ..Show::new(programme) });
         s.following = false;
         s.timeline = None;
         s.subtitles = None;
+    }),
+    #[cfg(debug_assertions)]
+    ("browse", |s| {
+        sample(s);
+        s.settings.watched = vec![sample_watched()];
+        s.browse = Browse::sample(sample_panels(), None);
+    }),
+    #[cfg(debug_assertions)]
+    ("serie", |s| {
+        sample(s);
+        s.settings.watched = vec![sample_watched()];
+        s.browse = Browse::sample(sample_panels(), Some(sample_serie()));
+    }),
+    #[cfg(debug_assertions)]
+    ("settings", |s| {
+        sample(s);
+        s.settings_open = true;
+        s.settings.watched = vec![sample_watched()];
+    }),
+    #[cfg(debug_assertions)]
+    ("next", |s| {
+        sample(s);
+        sample_show(s);
+        s.show.as_mut().unwrap().ending = Some(Ending { next_at: Some(8.0) });
+    }),
+    #[cfg(debug_assertions)]
+    ("mini", |s| {
+        sample(s);
+        s.mini = Some([0.0, 0.0, 1060.0, 557.0]);
+        s.controls_shown = true;
+    }),
+    #[cfg(debug_assertions)]
+    ("reminder", |s| {
+        sample(s);
+        let later = s.programmes[2].clone();
+        s.open = Some(later.start);
+        s.settings.reminders = vec![Reminder { channel: s.channel, start: later.start, title: later.title }];
     }),
 ];
 
 fn main() {
     let spec = AppSpec {
-        min_size: Some((720.0, 420.0)),
+        min_size: Some(SMALLEST),
         setup: Some(|s: &mut State, waker| {
             s.streams.set_waker(waker.clone());
             s.schedules.set_waker(waker.clone());
             s.days.set_waker(waker.clone());
             s.episodes.set_waker(waker.clone());
+            s.show_series.set_waker(waker.clone());
+            s.browse.set_waker(&waker);
+            s.pictures = Some(Pictures::new(waker.clone()));
             s.waker = Some(waker);
         }),
         poll: Some(poll),
+        on_key: Some(on_key),
         scenes: SCENES,
         ..AppSpec::new("Imbakassinn", (1060.0, 557.0), State::new, view)
     };
-    let app = App::new(spec);
+    reminders::listen();
+    let app = App::new(spec).on_quit(|s, _| s.save());
     let handle = app.handle();
     app.on_ready(move |_| handle.update(|s, _| s.start())).run();
 }
@@ -1182,6 +1836,207 @@ mod tests {
         assert!((HEADER_H..HEADER_H + 50.0).contains(&y), "{y}");
     }
 
+    fn press(rt: &mut Runtime<State>, key: &str, at: f64) {
+        rt.frame(at);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(at + 0.1);
+        rt.frame(at + 0.2);
+    }
+
+    fn type_key(s: &mut State, key: Key) -> bool {
+        on_key(s, &KeyEvent::from(key), &mut Tx::default())
+    }
+
+    #[test]
+    fn the_keyboard_controls_the_player() {
+        let mut s = State::new();
+        sample_show(&mut s);
+        for (key, at) in [(Key::Right, 615.0), (Key::Left, 600.0)] {
+            assert!(type_key(&mut s, key));
+            assert_eq!(s.timeline.unwrap().at, at);
+        }
+        assert!(type_key(&mut s, Key::Down));
+        assert_eq!(s.volume, 1.0 - VOLUME_STEP);
+        assert!(type_key(&mut s, Key::Text("M".into())) && s.muted);
+        assert!(type_key(&mut s, Key::Text("n".into())));
+        assert_eq!(s.show.as_ref().unwrap().programme.episode.as_ref().unwrap().id, "e2");
+        assert!(type_key(&mut s, Key::Text("l".into())) && s.show.is_none());
+        assert!(!type_key(&mut s, Key::Text("x".into())));
+        s.browse.open = true;
+        assert!(type_key(&mut s, Key::Escape) && !s.browse.open);
+    }
+
+    #[test]
+    fn hovering_a_button_shows_its_key() {
+        let help = |key| help_with_key(key, "Hjálp");
+        assert_eq!((help("mute"), help("account")), ("Hjálp (M)".into(), "Hjálp".into()));
+        // Both buttons show while browsing, and mean different things.
+        let mut state = State::new();
+        sample(&mut state);
+        state.browse = Browse::sample(sample_panels(), None);
+        let mut rt = Runtime::new(state, view, (1060.0, 557.0), Env::default());
+        rt.frame(0.0);
+        assert!(rt.find("back").unwrap().1 < HEADER_H && rt.find("rewind").unwrap().1 > 400.0);
+    }
+
+    #[test]
+    fn pressing_the_full_screen_picture_puts_the_controls_away_and_back() {
+        let mut state = State::new();
+        sample(&mut state);
+        state.playback = Playback::Paused;
+        state.controls_shown = true;
+        let mut rt = Runtime::new(state, full_view, (1512.0, 982.0), Env::default());
+        rt.frame(0.0);
+        let click = |rt: &mut Runtime<State>, y: f32, at: f64| {
+            rt.pointer_move(760.0, y);
+            rt.pointer_down(760.0, y);
+            rt.pointer_up(760.0, y);
+            rt.frame(at);
+        };
+        click(&mut rt, 950.0, 1.0);
+        assert!(rt.find("over").is_some(), "the bar itself keeps them");
+        click(&mut rt, 400.0, 2.0);
+        assert!(rt.find("over").is_none());
+        rt.pointer_move(762.0, 400.0);
+        rt.frame(2.1);
+        assert!(rt.find("over").is_none(), "the hand shakes");
+        rt.frame(3.0);
+        rt.pointer_move(790.0, 420.0);
+        rt.frame(3.1);
+        assert!(rt.find("over").is_some());
+    }
+
+    #[test]
+    fn the_schedule_comes_back_at_what_is_on() {
+        let mut state = State::new();
+        // The sample watches a second behind.
+        let now = state.now - chrono::Duration::minutes(1);
+        sample(&mut state);
+        let programme = state.programmes[0].clone();
+        let hour = chrono::Duration::hours(1);
+        state.programmes =
+            (-20..20).map(|h| Programme { start: now + hour * h, end: now + hour * (h + 1), ..programme.clone() }).collect();
+        let on = now.to_rfc3339();
+        let mut rt = Runtime::new(state, view, (1060.0, 557.0), Env::default());
+        let hide: [fn(&mut State, bool); 3] = [
+            |s, hidden| s.mini = hidden.then_some([0.0; 4]),
+            |s, hidden| s.browse.open = hidden,
+            |s, hidden| s.settings_open = hidden,
+        ];
+        for (i, set) in hide.into_iter().enumerate() {
+            for (k, hidden) in [true, false].into_iter().enumerate() {
+                rt.update(|s, _| set(s, hidden));
+                for frame in 0..3 {
+                    rt.frame((i * 2 + k) as f64 + f64::from(frame) / 60.0);
+                }
+                assert_eq!(rt.find(&on).is_none(), hidden);
+            }
+            let (_, y) = rt.find(&on).unwrap();
+            assert!((HEADER_H..HEADER_H + 50.0).contains(&y), "way {i}: {y}");
+        }
+    }
+
+    fn playing_id(s: &State) -> &str {
+        &s.show.as_ref().unwrap().programme.episode.as_ref().unwrap().id
+    }
+
+    #[test]
+    fn the_next_episode_waits_and_can_be_declined() {
+        let ended = |play_next: bool| {
+            let mut s = State::new();
+            sample_show(&mut s);
+            s.settings.play_next = play_next;
+            s.playback = Playback::Paused;
+            s.follow_show(0.0);
+            assert_eq!(s.show.as_ref().unwrap().ending, None, "only paused in the middle");
+            s.timeline = Some(Timeline { start: 0.0, end: 2900.0, at: 2899.5 });
+            s.follow_show(1.0);
+            s
+        };
+        let mut s = ended(true);
+        s.follow_show(1.0 + NEXT_S - 0.1);
+        assert_eq!(playing_id(&s), "e1");
+        s.follow_show(1.0 + NEXT_S);
+        assert_eq!(playing_id(&s), "e2");
+        assert!(s.show.as_ref().unwrap().next().is_some(), "the one after is known too");
+
+        let mut s = ended(true);
+        s.stay();
+        s.follow_show(100.0);
+        assert_eq!(playing_id(&s), "e1");
+
+        let mut s = ended(false);
+        s.follow_show(100.0);
+        assert_eq!((playing_id(&s), s.show.as_ref().unwrap().ending), ("e1", Some(Ending { next_at: None })));
+
+        // The last one has nothing after it.
+        let serie = sample_serie();
+        s.play_part(serie.clone(), serie.parts.last().unwrap());
+        assert!(s.show.as_ref().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_programme_continues_where_it_was_stopped_unless_turned_off() {
+        let serie = sample_serie();
+        for (resume, at) in [(true, 1200.0), (false, 0.0)] {
+            let mut s = State::new();
+            s.settings.watched = vec![sample_watched()];
+            s.settings.resume = resume;
+            s.play_part(serie.clone(), &serie.parts[1]);
+            s.show.as_mut().unwrap().step = Step::Playing;
+            s.playback = Playback::Playing;
+            s.timeline = Some(Timeline { start: 0.0, end: 2900.0, at: 0.0 });
+            s.follow_show(0.0);
+            assert_eq!(s.timeline.unwrap().at, at);
+        }
+    }
+
+    #[test]
+    fn a_reminder_is_set_from_the_schedule_and_changes_channel_only_when_asked_to() {
+        let mut state = State::new();
+        sample(&mut state);
+        let later = state.programmes[2].start;
+        state.open = Some(later);
+        let mut rt = Runtime::new(state, view, (1060.0, 557.0), Env::default());
+        press(&mut rt, "remind", 0.0);
+        assert_eq!(rt.state.settings.reminders.len(), 1);
+        press(&mut rt, "remind", 1.0);
+        assert!(rt.state.settings.reminders.is_empty());
+
+        for (follow, late, expected) in [(true, 1, Channel::Ruv2), (false, 1, Channel::Ruv), (true, 60, Channel::Ruv)] {
+            let mut s = State::new();
+            s.settings.follow_reminders = follow;
+            let start = s.now - chrono::Duration::minutes(late);
+            s.settings.reminders = vec![Reminder { channel: Channel::Ruv2, start, title: "Fréttir".into() }];
+            s.follow_reminders(0.0);
+            assert_eq!(s.channel, expected);
+            assert!(s.settings.reminders.is_empty());
+        }
+    }
+
+    #[test]
+    fn browsing_and_the_settings_open_and_close() {
+        let mut state = State::new();
+        sample(&mut state);
+        state.browse = Browse::sample(sample_panels(), Some(sample_serie()));
+        let mut rt = Runtime::new(state, view, (1060.0, 557.0), Env::default());
+        press(&mut rt, "part-e1", 0.0);
+        assert_eq!(playing_id(&rt.state), "e1");
+        assert!(!rt.state.browse.open);
+        press(&mut rt, "browse", 1.0);
+        press(&mut rt, "back", 2.0);
+        assert!(rt.find("hero").is_some());
+        press(&mut rt, "preview", 3.0);
+        assert!(!rt.state.browse.open);
+        press(&mut rt, "open-settings", 4.0);
+        press(&mut rt, "play-next", 5.0);
+        assert!(!rt.state.settings.play_next);
+        press(&mut rt, "close-settings", 6.0);
+        assert!(rt.find("play-next").is_none());
+    }
+
     fn showing(domestic: bool) -> State {
         let mut state = State::new();
         let now = state.now;
@@ -1194,7 +2049,7 @@ mod tests {
             domestic_only: domestic,
             episode: Some(id),
         };
-        state.show = Some(Show { programme, step: Step::Finding });
+        state.show = Some(Show::new(programme));
         state
     }
 

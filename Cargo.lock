@@ -116,6 +116,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link",
 ]
 
@@ -266,8 +267,9 @@ dependencies = [
 
 [[package]]
 name = "imbakassinn"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "base64",
  "block2",
  "chrono",
  "objc2",
@@ -276,6 +278,7 @@ dependencies = [
  "objc2-av-kit",
  "objc2-core-media",
  "objc2-foundation",
+ "objc2-user-notifications",
  "objc2-web-kit",
  "raw-window-handle",
  "rune",
@@ -607,6 +610,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
