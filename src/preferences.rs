@@ -4,7 +4,7 @@ use rune::tok::{self, type_};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::settings::Settings;
-use crate::{GUIDE_W, State, blue, icon_button, icons, keep_picture};
+use crate::{FIND_KEY, GUIDE_W, SETTINGS_KEY, State, blue, icon_button, icons, keep_picture};
 
 const KEYS: [(&str, &str); 11] = [
     ("Bil", "Spila eða gera hlé"),
@@ -16,8 +16,8 @@ const KEYS: [(&str, &str); 11] = [
     ("F", "Allur skjárinn"),
     ("W", "Myndin fyllir gluggann"),
     ("P", "Lítill gluggi"),
-    ("⌘F", "Leita"),
-    ("⌘,", "Stillingar"),
+    (FIND_KEY, "Leita"),
+    (SETTINGS_KEY, "Stillingar"),
 ];
 
 fn switch(key: &'static str, title: &str, about: &str, on: bool, set: fn(&mut Settings) -> &mut bool) -> El {
@@ -67,7 +67,7 @@ pub fn view(s: &State) -> El {
     for (key, what) in KEYS {
         list = list.child(
             row().w_full().px(8.0).py(3.0).gap(10.0).items_center()
-                .child(text(key).font(type_::LABEL).color(t.text).w(34.0))
+                .child(text(key).font(type_::LABEL).color(t.text).w(if cfg!(windows) { 42.0 } else { 34.0 }))
                 .child(text(what).font(TextStyle::new(11.0, 400.0)).color(t.text_secondary).grow(1.0).shrink().wrap()),
         );
     }

@@ -3,8 +3,6 @@
 //! AirPlay goes through `AVPlayer` itself (external playback) and not screen mirroring, so the TV
 //! gets the full stream with sound while the Mac stays free for other things.
 
-use std::time::{Duration, Instant};
-
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker};
@@ -30,51 +28,14 @@ use objc2_foundation::{NSActivityOptions, NSDictionary, NSNumber, NSProcessInfo,
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::NativeView;
 
+use crate::handover::{AT_HAND, Handover, Now, Output, Place, Playback, Step, Timeline, USUAL};
 use crate::matching::{HIGH, Pictures, WIDE};
-use crate::tv_volume::{Output, TvVolume};
+use crate::tv_volume::TvVolume;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Playback {
-    #[default]
-    Loading,
-    Playing,
-    Paused,
-    Failed(String),
-}
-
-/// The stretch of the stream that can be played, in seconds on the stream's own clock.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Timeline {
-    pub start: f64,
-    /// The newest moment.
-    pub end: f64,
-    pub at: f64,
-}
-
-/// How far apart two streams may be when one takes over from the other, in seconds.
-const IN_STEP: f64 = 0.08;
-/// Two streams of one broadcast have newest moments about as new. Clocks that put them further apart
-/// than this, in seconds, can't both be right: RÚV's open stream has run 8 minutes slow.
-const CLOCKS_AGREE: f64 = 20.0;
-/// As near as the newest moment tells, as it moves a whole piece of video at a time.
-const NEAR: f64 = 8.0;
-/// How far from the newest moment RÚV's live streams start: three pieces of video.
-const USUAL: f64 = 18.0;
-/// Video that has to be at hand for a stream to play on at once.
-const AT_HAND: f64 = 2.0;
-/// A player needs a moment after a seek before its clock can be trusted.
-const STEADY: Duration = Duration::from_millis(300);
-const TRIES: u32 = 6;
-/// How long to compare what the two show before settling for what their clocks say.
-const COMPARE: Duration = Duration::from_secs(20);
-const COMPARE_EVERY: Duration = Duration::from_millis(500);
-const GIVE_UP: Duration = Duration::from_secs(30);
-
-/// Keeps tiny copies of the pictures a stream shows.
+/// Takes tiny copies of the pictures a stream shows.
 struct Watch {
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
-    seen: Pictures,
 }
 
 impl Watch {
@@ -92,11 +53,11 @@ impl Watch {
                 Some(&shape),
             );
             item.addOutput(&output);
-            Self { item, output, seen: Pictures::default() }
+            Self { item, output }
         }
     }
 
-    fn look(&mut self, player: &AVPlayer) {
+    fn look(&self, player: &AVPlayer, seen: &mut Pictures) {
         // SAFETY: on the main thread, and the buffer is locked while it is read, within its bounds.
         unsafe {
             let now = player.currentTime();
@@ -118,7 +79,7 @@ impl Watch {
             if !start.is_null() {
                 // Green is close enough to how light it is.
                 let picture = std::array::from_fn(|i| *start.add(i / WIDE * row + i % WIDE * 4 + 1));
-                self.seen.add(at, picture);
+                seen.add(at, picture);
             }
             CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
         }
@@ -137,57 +98,9 @@ struct Next {
     url: String,
     player: Retained<AVPlayer>,
     view: Retained<AVPlayerView>,
-    since: Instant,
-    /// When it last had to move to catch up, how often it has, and how long that takes it.
-    moved: Instant,
-    tries: u32,
-    lead: f64,
     here: Watch,
     there: Watch,
-    compared_since: Option<Instant>,
-    compared: Instant,
-    /// The last answer, which counts once the next one agrees.
-    likely: Option<f64>,
-    /// What to add to the time of the stream playing to get this one's, by what they show.
-    shift: Option<f64>,
-}
-
-impl Next {
-    fn compare(&mut self, guess: f64) {
-        if self.compared.elapsed() < COMPARE_EVERY {
-            return;
-        }
-        let found = self.here.seen.shift_to(&self.there.seen, guess);
-        if let (Some(a), Some(b)) = (self.likely, found) && (a - b).abs() <= IN_STEP {
-            self.shift = found;
-            (self.tries, self.lead) = (0, 0.0);
-        }
-        self.likely = found;
-        self.compared = Instant::now();
-    }
-}
-
-/// Where a player is in the broadcast.
-#[derive(Clone, Copy)]
-struct Place {
-    /// By the stream's own clock, in seconds since 1970.
-    date: Option<f64>,
-    /// Seconds behind the newest moment.
-    behind: f64,
-    /// By the player's own count.
-    at: f64,
-    /// As far ahead as it can go without stopping to load.
-    reach: f64,
-}
-
-/// How far `there` has to move to show what `here` does, in seconds, and how near is near enough.
-fn apart(here: Place, there: Place) -> (f64, f64) {
-    if let (Some(a), Some(b)) = (here.date, there.date)
-        && ((a + here.behind) - (b + there.behind)).abs() <= CLOCKS_AGREE
-    {
-        return (a - b, IN_STEP);
-    }
-    (there.behind - here.behind, NEAR)
+    handover: Handover,
 }
 
 pub struct TvPlayer {
@@ -272,6 +185,8 @@ fn playback_of(player: &AVPlayer, _: MainThreadMarker) -> Playback {
 }
 
 impl TvPlayer {
+    pub const SENDS_TO_TV: bool = true;
+
     /// `None` off the main thread, where AppKit can't be used.
     pub fn new(video: &NativeView, picker_slot: &NativeView) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
@@ -338,6 +253,21 @@ impl TvPlayer {
         self.window().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen))
     }
 
+    /// A Mac moves the window to and from full screen by itself, so there is nothing to cover.
+    pub fn grow(&mut self) -> Option<f64> {
+        None
+    }
+
+    pub fn shrink(&mut self) {}
+
+    pub fn glide(&mut self, _: bool) {}
+
+    pub fn is_turning(&self) -> bool {
+        false
+    }
+
+    pub fn follow_turn(&mut self) {}
+
     pub fn hide_pointer(&self) {
         NSCursor::setHiddenUntilMouseMoves(true);
     }
@@ -387,21 +317,13 @@ impl TvPlayer {
                 view.setAutoresizingMask(self.view.autoresizingMask());
                 host.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, Some(&self.view));
             }
-            let now = Instant::now();
             self.next = Some(Next {
                 url: url.to_owned(),
                 player,
                 view,
-                since: now,
-                moved: now,
-                tries: 0,
-                lead: 0.0,
                 here: Watch::new(playing),
                 there: Watch::new(item),
-                compared_since: None,
-                compared: now,
-                likely: None,
-                shift: None,
+                handover: Handover::new(),
             });
         }
     }
@@ -433,46 +355,22 @@ impl TvPlayer {
         let ready = playback_of(&next.player, self.mtm);
         // SAFETY: main thread, as `self` can't leave it.
         let shows = ready == Playback::Playing && unsafe { next.view.isReadyForDisplay() };
-        if matches!(ready, Playback::Failed(_)) || (!shows && next.moved.max(next.since).elapsed() > GIVE_UP) {
-            return self.drop_next();
+        next.here.look(&self.player, &mut next.handover.here);
+        next.there.look(&next.player, &mut next.handover.there);
+        let now = Now { here: &current, there: &ready, shows, busy };
+        let step = next.handover.step(now, self.back, || {
+            Some((place_of(&self.player, self.mtm)?, place_of(&next.player, self.mtm)?))
+        });
+        match step {
+            Step::Wait => {}
+            // SAFETY: main thread, as `self` can't leave it.
+            Step::Move(to) => unsafe {
+                let exact = CMTime::with_seconds(0.0, 600);
+                next.player.seekToTime_toleranceBefore_toleranceAfter(CMTime::with_seconds(to, 600), exact, exact);
+            },
+            Step::TakeOver => self.take_over(),
+            Step::GiveUp => self.drop_next(),
         }
-        next.here.look(&self.player);
-        next.there.look(&next.player);
-        if !shows || busy || current == Playback::Paused || next.moved.elapsed() < STEADY {
-            return;
-        }
-        if current == Playback::Playing
-            && let (Some(here), Some(there)) =
-                (place_of(&self.player, self.mtm), place_of(&next.player, self.mtm))
-        {
-            let (mut gap, mut near) = apart(Place { behind: here.behind + self.back, ..here }, there);
-            if let Some(shift) = next.shift {
-                (gap, near) = (here.at + shift - there.at, IN_STEP);
-            }
-            // What it doesn't have yet can't be waited for: it stays as far behind.
-            if gap.abs() > near && gap <= there.reach - there.at && next.tries < TRIES {
-                if next.tries > 0 && near == IN_STEP {
-                    next.lead += gap;
-                }
-                next.tries += 1;
-                next.moved = Instant::now();
-                // SAFETY: main thread, as `self` can't leave it.
-                unsafe {
-                    let to = there.at + gap + next.lead;
-                    let exact = CMTime::with_seconds(0.0, 600);
-                    next.player.seekToTime_toleranceBefore_toleranceAfter(CMTime::with_seconds(to, 600), exact, exact);
-                }
-                return;
-            }
-            if next.shift.is_none() {
-                let started = *next.compared_since.get_or_insert_with(Instant::now);
-                if !next.here.seen.are_still() && started.elapsed() < COMPARE {
-                    next.compare(there.at + gap - here.at);
-                    return;
-                }
-            }
-        }
-        self.take_over();
     }
 
     fn take_over(&mut self) {
@@ -603,39 +501,5 @@ impl TvPlayer {
             // SAFETY: the token came from `beginActivity` and is ended once.
             unsafe { info.endActivity(&token) };
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const NOW: f64 = 1_798_816_000.0;
-
-    fn place(clock_slow_by: f64, behind: f64) -> Place {
-        Place { date: Some(NOW - clock_slow_by - behind), behind, at: 0.0, reach: 0.0 }
-    }
-
-    #[test]
-    fn streams_with_the_same_clock_meet_at_the_same_moment() {
-        let (gap, near) = apart(place(0.0, 30.0), place(0.0, 18.0));
-        assert_eq!((gap, near), (-12.0, IN_STEP));
-        // The newest moment of one is a piece of video older.
-        let (gap, near) = apart(place(6.0, 24.0), place(0.0, 18.0));
-        assert_eq!((gap, near), (-12.0, IN_STEP));
-    }
-
-    #[test]
-    fn a_slow_clock_does_not_take_live_back_in_time() {
-        let (gap, near) = apart(place(469.0, 20.0), place(0.0, 18.0));
-        assert!(gap.abs() <= near, "already where it should be, not {gap}");
-        // Nor lose the place of a viewer who has gone back.
-        assert_eq!(apart(place(469.0, 600.0), place(0.0, 18.0)), (-582.0, NEAR));
-    }
-
-    #[test]
-    fn a_stream_without_a_clock_goes_by_the_newest_moment() {
-        let here = Place { date: None, behind: 600.0, at: 0.0, reach: 0.0 };
-        assert_eq!(apart(here, place(0.0, 18.0)), (-582.0, NEAR));
     }
 }

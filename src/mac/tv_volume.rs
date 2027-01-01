@@ -12,18 +12,12 @@ use objc2::{msg_send, sel};
 use objc2_av_foundation::AVPlayer;
 use objc2_foundation::{NSArray, NSString};
 
+use crate::handover::Output;
+
 /// A device reports its old volume for a moment after being given a new one.
 const SETTLE: Duration = Duration::from_millis(1500);
 /// What unmuting gives a device with no earlier volume to go back to. A TV at full volume is a shock.
 const QUIET: f32 = 0.15;
-
-/// What the volume slider shows while something other than this Mac plays the sound.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Output {
-    pub name: String,
-    /// From 0 to 1.
-    pub level: f32,
-}
 
 struct Device {
     object: Retained<NSObject>,

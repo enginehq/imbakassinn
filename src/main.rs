@@ -1,28 +1,43 @@
-//! Imbakassinn: RÚV live, with a button that sends it to a TV over AirPlay.
+//! Imbakassinn: RÚV live, with a button that sends it to a TV over AirPlay on a Mac.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg_attr(target_os = "macos", path = "mac/account.rs")]
+#[cfg_attr(windows, path = "windows/account.rs")]
 mod account;
 mod browse;
 mod catalog;
+#[cfg(windows)]
+#[path = "windows/curtain.rs"]
+mod curtain;
 mod guide;
+mod handover;
 mod icons;
 mod matching;
+#[cfg_attr(target_os = "macos", path = "mac/player.rs")]
+#[cfg_attr(windows, path = "windows/player.rs")]
 mod player;
 mod preferences;
+#[cfg_attr(target_os = "macos", path = "mac/reminders.rs")]
+#[cfg_attr(windows, path = "windows/reminders.rs")]
 mod reminders;
+mod ruv;
 mod settings;
+#[cfg(target_os = "macos")]
+#[path = "mac/tv_volume.rs"]
 mod tv_volume;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate, Utc};
-use account::{Account, Answer};
+use account::Account;
 use browse::Browse;
 use catalog::{Part, Pictures, Serie};
 use guide::{Channel, Episode, Programme, Stream};
-use player::{Playback, Timeline, TvPlayer};
+use handover::{Output, Playback, Timeline};
+use player::TvPlayer;
+use ruv::Answer;
 use settings::{Reminder, Settings, Watched};
-use tv_volume::Output;
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, Latest, NativeView, Phase, PointerEvent,
@@ -34,6 +49,8 @@ const TICK: Duration = Duration::from_secs(1);
 const SIGN_IN_TICK: Duration = Duration::from_millis(50);
 /// While another stream gets ready to take over.
 const CHANGE_TICK: Duration = Duration::from_millis(50);
+/// While the picture grows to the full screen or shrinks back.
+const TURN_TICK: Duration = Duration::from_millis(15);
 /// Quicker while a TV plays, so the slider keeps up with the one in the AirPlay menu.
 const TV_TICK: Duration = Duration::from_millis(250);
 /// The schedule's own `maxage`.
@@ -70,6 +87,10 @@ const ROOMY_W: f32 = 600.0;
 /// As thin as fits the window's own buttons, which sit centred in it.
 const HEADER_H: f32 = 32.0;
 const GUIDE_W: f32 = 270.0;
+const FIND_KEY: &str = if cfg!(windows) { "Ctrl+F" } else { "⌘F" };
+const SETTINGS_KEY: &str = if cfg!(windows) { "Ctrl+," } else { "⌘," };
+#[cfg(windows)]
+const ICON: &[u8] = include_bytes!("../assets/imbakassinn.png");
 const KNOB: f32 = 12.0;
 const SCRUB_H: f32 = 20.0;
 const TRACK_H: f32 = 4.0;
@@ -124,6 +145,8 @@ struct State {
     video: NativeView,
     picker: NativeView,
     player: Option<TvPlayer>,
+    #[cfg(windows)]
+    picture_place: [f32; 4],
     streams: Latest<Result<Stream, String>>,
     schedules: Latest<Result<Vec<Programme>, String>>,
     /// Outside Iceland, so programmes marked `domestic` need a sign-in. Assumed until RÚV answers.
@@ -168,7 +191,7 @@ struct State {
     /// Where on the timeline (0 to 1) the knob is being dragged, and where the pointer rests.
     dragging: Option<f64>,
     hovering: f64,
-    /// The app's own sound, for when this Mac plays it.
+    /// The app's own sound, for when this computer plays it.
     volume: f32,
     muted: bool,
     /// The TV that plays the sound instead, with its own volume.
@@ -191,6 +214,8 @@ struct State {
     mini: Option<[f32; 4]>,
     /// The width the window is growing back to from a mini player, and when to stop waiting for it.
     growing: Option<(f32, f64)>,
+    /// When the window should fill the screen, once the picture has grown over it.
+    full_at: Option<f64>,
     /// The picture takes the whole window, as it does in full screen.
     filled: bool,
     clock: f64,
@@ -209,6 +234,8 @@ impl State {
             video: NativeView::new(),
             picker: NativeView::new(),
             player: None,
+            #[cfg(windows)]
+            picture_place: [0.0; 4],
             streams: Latest::default(),
             schedules: Latest::default(),
             geoblock: true,
@@ -257,6 +284,7 @@ impl State {
             show_series: Latest::default(),
             mini: None,
             growing: None,
+            full_at: None,
             filled: false,
             clock: 0.0,
             controls_until: 0.0,
@@ -427,9 +455,50 @@ impl State {
     }
 
     fn toggle_full_screen(&mut self, tx: &mut Tx) {
+        let shown = self.shows_picture();
+        if let Some(p) = &mut self.player {
+            if p.is_turning() {
+                return;
+            }
+            if p.is_full_screen() {
+                if shown {
+                    p.shrink();
+                }
+            } else if shown && let Some(wait) = p.grow() {
+                self.full_at = Some(tx.clock() + wait);
+                tx.wake_after(TURN_TICK);
+                return;
+            }
+        }
+        self.change_full_screen(tx);
+    }
+
+    /// Whether the picture itself can be seen, and nothing in its place or over it.
+    fn shows_picture(&self) -> bool {
+        let covered = self.show.as_ref().is_some_and(|s| s.ending.is_some() || matches!(s.step, Step::Locked(_)));
+        let full = self.player.as_ref().is_some_and(TvPlayer::is_full_screen);
+        !covered && !(full && (self.browse.open || self.settings_open))
+    }
+
+    fn leave_full_screen(&mut self, tx: &mut Tx) {
+        let shown = self.shows_picture();
+        if let Some(p) = self.player.as_mut().filter(|p| shown && p.is_full_screen()) {
+            p.shrink();
+            tx.wake_after(TURN_TICK);
+        }
+        tx.set_full_screen(false);
+    }
+
+    fn change_full_screen(&mut self, tx: &mut Tx) {
         keep_picture(tx);
         if self.mini.is_some() {
-            self.toggle_mini(tx);
+            self.change_mini(tx);
+            // Asked for both at once, Windows ends up with the size and not the full screen.
+            if cfg!(windows) {
+                self.full_at = Some(tx.clock() + 0.1);
+                tx.wake_after(TURN_TICK);
+                return;
+            }
         }
         self.browse.open = false;
         self.settings_open = false;
@@ -438,6 +507,9 @@ impl State {
     }
 
     fn toggle_filled(&mut self, tx: &mut Tx) {
+        if self.player.as_ref().is_some_and(TvPlayer::is_turning) {
+            return;
+        }
         keep_picture(tx);
         if self.mini.is_some() {
             self.toggle_mini(tx);
@@ -445,7 +517,7 @@ impl State {
         // From full screen it goes to the window, filled.
         let full = self.player.as_ref().is_some_and(TvPlayer::is_full_screen);
         self.filled = full || !self.fills();
-        tx.set_full_screen(false);
+        self.leave_full_screen(tx);
         self.browse.open = false;
         self.settings_open = false;
         self.show_controls(tx.clock());
@@ -458,6 +530,20 @@ impl State {
 
     /// A small window above everything else, in the screen's bottom right corner.
     fn toggle_mini(&mut self, tx: &mut Tx) {
+        let shown = self.shows_picture();
+        if let Some(p) = &mut self.player {
+            if p.is_turning() {
+                return;
+            }
+            if shown {
+                p.glide(self.mini.is_some());
+                tx.wake_after(TURN_TICK);
+            }
+        }
+        self.change_mini(tx);
+    }
+
+    fn change_mini(&mut self, tx: &mut Tx) {
         let Some(p) = &self.player else { return };
         keep_picture(tx);
         if let Some(frame) = self.mini.take() {
@@ -905,6 +991,10 @@ impl State {
 
     fn start(&mut self) {
         self.player = TvPlayer::new(&self.video, &self.picker);
+        #[cfg(windows)]
+        if let Some(p) = &mut self.player {
+            p.lay_out(self.picture_place);
+        }
         self.file = Settings::path();
         self.settings = self.file.as_deref().map(Settings::read).unwrap_or_default();
         self.saved = self.settings.clone();
@@ -933,6 +1023,16 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         None if s.schedule_retry().is_some() => TV_TICK,
         None => TICK,
     });
+
+    if let Some(p) = &mut s.player {
+        p.follow_turn();
+        if p.is_turning() || s.full_at.is_some() {
+            tx.wake_after(TURN_TICK);
+        }
+    }
+    if s.full_at.take_if(|at| clock >= *at).is_some() {
+        s.change_full_screen(tx);
+    }
 
     let mut stream_error = None;
     match s.streams.take() {
@@ -1044,7 +1144,8 @@ pub(crate) fn keep_picture(tx: &mut Tx) {
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     keep_picture(tx);
     let clock = tx.clock();
-    if key.is_command('f') && !key.mods.ctrl {
+    // On a Mac ⌃⌘F is for the whole screen. On Windows Ctrl is the command key itself.
+    if key.is_command('f') && (cfg!(windows) || !key.mods.ctrl) {
         s.browse.show();
         tx.focus_when_shown("search", false);
         return true;
@@ -1066,7 +1167,8 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.settings_open => s.settings_open = false,
         Key::Escape if s.browse.open => s.browse.back(),
         Key::Escape if s.filled && !s.player.as_ref().is_some_and(TvPlayer::is_full_screen) => s.filled = false,
-        Key::Escape => tx.set_full_screen(false),
+        Key::Escape if s.player.as_ref().is_some_and(TvPlayer::is_turning) => {}
+        Key::Escape => s.leave_full_screen(tx),
         Key::Text(text) => match text.to_lowercase().as_str() {
             " " | "k" => s.toggle(),
             "m" => s.toggle_mute(),
@@ -1120,8 +1222,8 @@ fn help_with_key(button: &str, help: &str) -> String {
         "mini" => "P",
         "full-screen" => "F",
         "fill" => "W",
-        "browse" => "⌘F",
-        "open-settings" | "close-settings" => "⌘,",
+        "browse" => FIND_KEY,
+        "open-settings" | "close-settings" => SETTINGS_KEY,
         "back" => "Esc",
         _ => return help.to_owned(),
     };
@@ -1365,7 +1467,9 @@ fn controls(s: &State, cx: &Cx<State>, width: f32, full: bool) -> El {
                     .on_press(State::toggle_full_screen),
             );
     }
-    buttons = buttons.child(el().key("airplay").size(34.0, 34.0).native_view(&s.picker));
+    if TvPlayer::SENDS_TO_TV {
+        buttons = buttons.child(el().key("airplay").size(34.0, 34.0).native_view(&s.picker));
+    }
 
     col().w_full().h(CONTROLS_H).px(12.0).pt(8.0).pb(8.0).gap(2.0)
         .child(row().w_full().gap(8.0).items_center().child(scrub_bar(s, cx)).child(live_button(s)))
@@ -1515,7 +1619,11 @@ fn programme_row(s: &State, p: &Programme, on: bool) -> El {
             );
             if reminder && reminders::refused() {
                 words = words.child(
-                    text("Slökkt er á tilkynningum frá Imbakassanum. Kveiktu á þeim í Kerfisstillingum.")
+                    text(if cfg!(windows) {
+                        "Slökkt er á tilkynningum frá Imbakassanum. Kveiktu á þeim í stillingum Windows."
+                    } else {
+                        "Slökkt er á tilkynningum frá Imbakassanum. Kveiktu á þeim í Kerfisstillingum."
+                    })
                         .font(rune::TextStyle::new(11.0, 400.0)).color(t.text_secondary).wrap(),
                 );
             }
@@ -1536,12 +1644,25 @@ fn programme_row(s: &State, p: &Programme, on: bool) -> El {
     line
 }
 
+fn video_view(s: &State) -> El {
+    let view = el().key("video").native_view_under(&s.video).inert();
+    // The picture is a layer there and not a view, so it has to be told where it is.
+    #[cfg(windows)]
+    let view = view.on_layout(|s: &mut State, place| {
+        s.picture_place = place;
+        if let Some(p) = &mut s.player {
+            p.lay_out(place);
+        }
+    });
+    view
+}
+
 /// Where the picture goes: the video, or what stands in for it.
 fn picture(s: &State, w: f32, h: f32) -> El {
     let video = match &s.show {
         Some(Show { step: Step::Locked(_), .. }) => sign_in_panel(),
         // Under the canvas, so the controls can lie over it.
-        _ => el().key("video").native_view_under(&s.video).inert(),
+        _ => video_view(s),
     };
     let video = video.size(w, h);
     match &s.show {
@@ -1645,7 +1766,7 @@ fn header_buttons(s: &State, cx: &Cx<State>) -> El {
     let small = |key, glyph, help: &str, on: bool| {
         arrow(key, glyph, help).fill(if on { t.control_off } else { Color::srgba(0) })
     };
-    let mut left = row().h_full().items_center().gap(6.0).pl(cx.titlebar_inset().max(78.0));
+    let mut left = row().h_full().items_center().gap(6.0).pl(if cfg!(windows) { 8.0 } else { cx.titlebar_inset().max(78.0) });
     if on {
         left = left.child(small("back", &icons::PREVIOUS, "Til baka", false).on_press(|s: &mut State, tx: &mut Tx| {
                 keep_picture(tx);
@@ -1668,6 +1789,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.keyboard_focus_only();
     // Rune may leave rows out of the schedule if it is first drawn while the window is still growing.
     let growing = s.growing.is_some_and(|(width, until)| s.clock < until && cx.window_size().0 + 1.0 < width);
+    #[cfg(windows)]
+    cx.set_titlebar(
+        rune::Titlebar::new(HEADER_H).controls(s.mini.is_none() && !growing && (s.controls_shown || !s.fills())),
+    );
     if s.mini.is_some() || growing {
         return mini_view(s, cx);
     }
@@ -1678,7 +1803,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let watching = s.watching();
 
     // Above the schedule, with the names in line with its times.
-    let mut tabs = row().w(GUIDE_W).h_full().items_center().pl(13.0).pr(8.0).gap(6.0);
+    let mut tabs = row().w(GUIDE_W).items_center().pl(13.0).pr(8.0).gap(6.0);
     for c in Channel::ALL {
         let on = c == s.channel;
         tabs = tabs.child(
@@ -1706,7 +1831,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(day_button("next-day", &icons::NEXT, "Næsti dagur", 1));
     let header = row().w_full().h(HEADER_H).window_drag().child(header_buttons(s, cx)).child(el().grow(1.0));
-    let header = if s.browse.open || s.settings_open { header } else { header.child(tabs) };
+    // Windows has its own buttons in that corner, so there the names come under them.
+    let (header, tabs) = if s.browse.open || s.settings_open {
+        (header, None)
+    } else if cfg!(windows) {
+        (header, Some(tabs.h(HEADER_H)))
+    } else {
+        (header.child(tabs.h_full()), None)
+    };
 
     let (programmes, note) = match (s.day, &s.day_programmes) {
         (None, _) if s.programmes.is_empty() && s.schedule_error => (&[][..], Some((&icons::NO_CONNECTION, "Ekki er hægt að sækja dagskrána"))),
@@ -1767,6 +1899,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let mut side = col().w(GUIDE_W).h_full();
+    if let Some(tabs) = tabs {
+        side = side.child(tabs);
+    }
     if let Some(month) = s.calendar {
         side = side.child(calendar(month, day, today));
     }
@@ -1785,7 +1920,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             el().key("preview").role("button").label("Aftur í myndina")
                 .absolute(main_w - small_w - 16.0, main_h - small_h - 16.0)
                 .size(small_w, small_h).cursor(Cursor::Pointer).shadow(6.0, 20.0, Color::srgba(0x0000_0099))
-                .child(el().key("video").size(small_w, small_h).native_view_under(&s.video).inert())
+                .child(video_view(s).size(small_w, small_h))
                 .on_press(|s: &mut State, tx: &mut Tx| {
                 keep_picture(tx);
                 s.browse.open = false;
@@ -1995,7 +2130,23 @@ fn main() {
         ..AppSpec::new("Imbakassinn", (1060.0, 557.0), State::new, view)
     };
     reminders::listen();
+    // The picture lies in a layer under Rune's own. Without a card to draw on, Rune does without layers
+    // unless told.
+    #[cfg(windows)]
+    let card = player::has_card();
+    #[cfg(windows)]
+    if !card {
+        // SAFETY: nothing else runs yet.
+        unsafe { std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "visual") };
+    }
     let app = App::new(spec).on_quit(|s, _| s.save());
+    #[cfg(windows)]
+    let app = app
+        .titlebar(rune::Titlebar::new(HEADER_H))
+        .color_scheme(rune::ColorScheme::Dark);
+    // Not with a card, as the picture would then go while the window's edge is dragged.
+    #[cfg(windows)]
+    let app = if card { app } else { app.cpu_first(rune::CpuFirst::Off).resize_sync(rune::ResizeSync::On) };
     let handle = app.handle();
     app.on_ready(move |_| handle.update(|s, _| s.start())).run();
 }

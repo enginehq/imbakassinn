@@ -1,4 +1,4 @@
-//! What the app remembers between runs, kept in one file on this Mac.
+//! What the app remembers between runs, kept in one file on this computer.
 
 use std::path::{Path, PathBuf};
 
@@ -77,9 +77,16 @@ impl Reminder {
     }
 }
 
+/// Where the app keeps what is its own.
+pub fn folder() -> Option<PathBuf> {
+    let (home, inside) =
+        if cfg!(windows) { ("LOCALAPPDATA", "Imbakassinn") } else { ("HOME", "Library/Application Support/Imbakassinn") };
+    Some(PathBuf::from(std::env::var_os(home)?).join(inside))
+}
+
 impl Settings {
     pub fn path() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Imbakassinn/settings.json"))
+        Some(folder()?.join("settings.json"))
     }
 
     pub fn read(path: &Path) -> Self {

@@ -21,6 +21,7 @@ The settings, in the icon beside the grid, turn these on and off: remembering th
 scripts/bundle.sh         # builds dist/Imbakassinn.app
 open dist/Imbakassinn.app
 swift scripts/icon.swift  # redraws the app icon
+scripts/app-windows.sh    # builds dist/Imbakassinn.exe for Windows, unfinished; needs cargo-xwin
 cargo test                # add `-- --include-ignored` to check RÚV's endpoints too
 ```
 
@@ -49,7 +50,7 @@ RÚV doesn't document these addresses, so they can change:
 - `https://www.ruv.is/gql/`: programmes on demand: the front page, search, series and their videos
 - `https://www.ruv.is/auth/`: signing in, and the viewer's own address for a video that needs it
 
-Some programmes are only cleared for Iceland. Abroad, RÚV plays them to viewers signed in with Icelandic electronic ID. The app opens RÚV's own sign-in page for that, and the login stays in WebKit's storage.
+Some programmes are only cleared for Iceland. Abroad, RÚV plays them to viewers signed in with Icelandic electronic ID. The app opens RÚV's own sign-in page for that, and the login stays in the web view's own storage.
 
 ## License
 

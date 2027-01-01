@@ -3,9 +3,17 @@
 - `dist/Imbakassinn.app` must always be a ready-built app that matches the source. After any change to the
   code, `assets/`, `Cargo.toml` or `scripts/bundle.sh`, run `scripts/bundle.sh` before you finish.
   Never delete `dist/Imbakassinn.app` when clearing build output.
+- `scripts/app-windows.sh` builds the Windows app, `dist/Imbakassinn.exe`, from the Mac. What only one
+  system has is in `src/mac` and `src/windows`, with the same functions in both, and the rest is shared.
+  After a change to shared or Windows code, build both. The .exe is not signed yet, nor released.
+- On Windows the picture is a layer under Rune's (`El::native_view_under`). Rune has such layers only
+  with a DirectX 12 card, so `main` starts it another way without one. Parallels is without one.
+- Windows shows nothing of the window while Rune's canvas changes to another size. So on the way to and
+  from full screen and the mini player, `src/windows/curtain.rs` lies over it with the live picture,
+  which moves to its new place meanwhile.
 - The app may be playing on the TV. Don't quit a running copy without asking; the bundle script is
   safe to run beside it.
-- The app icon is drawn by `scripts/icon.swift`. Run it after changing the design, then bundle.
+- The app icon is drawn by `scripts/icon.swift`, for both systems. Run it after changing the design, then bundle.
 - To release: raise the version in `Cargo.toml`, commit, tag it `v` and the version, and run
   `scripts/release.sh`. It signs with Engine's certificate and has Apple notarize the app.
 - `site` is the website, https://imbakassinn.app: static files in `site/public`, in Icelandic, on the
