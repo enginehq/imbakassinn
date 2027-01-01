@@ -107,3 +107,13 @@ pub static LEAVE_FILL: Icon = Icon {
     view: 24.0,
     body: r#"<rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15 5v14M17.300 9h1.400M17.300 12h1.400" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
 };
+pub static NO_CONNECTION: Icon = Icon {
+    name: "no-connection",
+    view: 24.0,
+    body: r#"<path d="M9.200 6.100A6 6 0 0 1 17.900 10.200A4 4 0 0 1 20.300 16.600M17 18H7.200A4.700 4.700 0 0 1 6.400 8.700M3.500 3.500l17 17" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static CALENDAR: Icon = Icon {
+    name: "calendar",
+    view: 24.0,
+    body: r#"<rect x="3.500" y="5" width="17" height="15.500" rx="2.500" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.500 10h17M8 2.800v4M16 2.800v4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};

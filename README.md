@@ -1,27 +1,30 @@
 # Imbakassinn
 
-Watch RÚV and RÚV 2 live on a TV over AirPlay. A macOS app built with [Rune](https://github.com/anomalyco/rune).
+A Mac app for RÚV, Iceland's public broadcaster: watch RÚV and RÚV 2 live, browse everything they have on demand, and send it to a TV over AirPlay. The app itself is in Icelandic. Built with [Rune](https://github.com/anomalyco/rune).
 
 Download it from [the releases](https://github.com/enginehq/imbakassinn/releases). It needs a Mac with Apple silicon and macOS 14 or newer. This is an unofficial app, not made by RÚV.
 
+## What it does
+
+- **Live:** RÚV and RÚV 2, with a timeline that reaches two hours back. `BEINT` has a red dot while you watch live, and takes you back there when you press it.
+- **Schedule:** the whole day, and any other day from the arrows or the calendar behind the day's name. Press a programme for its description, and to play it once RÚV has it on demand.
+- **On demand:** the grid icon at the top left opens everything RÚV has, with a search and a page for each series. The next episode starts ten seconds after one ends unless you say no, and programmes continue from where you stopped.
+- **Reminders:** press a programme that hasn't started. macOS shows the reminder at the start, even when Imbakassinn is closed.
+- **AirPlay:** press the button at the bottom right and pick the TV. The volume slider then controls the TV's own volume. Leave the app open while watching.
+- **Window:** full screen, a picture that fills the window, and a mini player that stays above other windows.
+
+The settings, in the icon beside the grid, turn these on and off: remembering the channel, sound and subtitles, continuing programmes, playing the next episode, and changing channel at a reminder. They are kept in `~/Library/Application Support/Imbakassinn/settings.json`.
+
+## Build it
+
 ```sh
-scripts/bundle.sh      # builds dist/Imbakassinn.app
+scripts/bundle.sh         # builds dist/Imbakassinn.app
 open dist/Imbakassinn.app
 swift scripts/icon.swift  # redraws the app icon
-cargo test             # add `-- --include-ignored` to check RÚV's endpoints too
+cargo test                # add `-- --include-ignored` to check RÚV's endpoints too
 ```
 
-Press the AirPlay button at the bottom right and pick the TV. Leave the app open while watching.
-
-The timeline reaches two hours back. `BEINT` has a red dot while you watch live, and takes you back there when you press it.
-
-The schedule shows the whole day. The arrows above it change the day, the day's name opens a calendar, and pressing a programme shows its description and a button to play it, once RÚV has it on demand.
-
-The grid icon at the top left opens everything RÚV has on demand, with a search. When an episode ends, the next one starts after ten seconds unless you say no. Programmes continue from where you stopped.
-
-Press a programme that hasn't started to get a reminder. macOS shows it at the start, even when Imbakassinn is closed.
-
-The settings, in the icon beside it, turn these on and off: remembering the channel, sound and subtitles, continuing programmes, playing the next episode, and changing channel at a reminder. They are kept in `~/Library/Application Support/Imbakassinn/settings.json`.
+## Keys
 
 | Key | |
 | --- | --- |

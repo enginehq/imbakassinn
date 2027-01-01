@@ -338,7 +338,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let lost = "Næ ekki sambandi við RÚV";
     if b.serie.is_some() {
         return match &b.page {
-            None => note("Hleð…"),
+            None => note("Augnablik…"),
             Some(Err(why)) => note(why),
             Some(Ok(serie)) => serie_page(serie),
         };
@@ -351,7 +351,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         };
     }
     match &b.front {
-        None => note("Hleð…"),
+        None => note("Augnablik…"),
         Some(Err(_)) => note(lost).child(el().w(12.0)).child(
             blue_button("again", "Reyna aftur").on_press(|s: &mut State| s.browse.show()),
         ),

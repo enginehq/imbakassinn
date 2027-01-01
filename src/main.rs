@@ -25,12 +25,14 @@ use tv_volume::Output;
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, Latest, NativeView, Phase, PointerEvent,
-    PopupItem, PopupMenu, ScrollSpec, SurfaceFit, Tx, Waker, col, el, icon, row, text,
+    PopupItem, PopupMenu, ScrollSource, ScrollSpec, SurfaceFit, Tx, Waker, col, el, icon, row, text,
 };
 
 const TICK: Duration = Duration::from_secs(1);
 /// Quicker while the sign-in window is open, so it shows its page as soon as that is ready.
 const SIGN_IN_TICK: Duration = Duration::from_millis(50);
+/// While another stream gets ready to take over.
+const CHANGE_TICK: Duration = Duration::from_millis(50);
 /// Quicker while a TV plays, so the slider keeps up with the one in the AirPlay menu.
 const TV_TICK: Duration = Duration::from_millis(250);
 /// The schedule's own `maxage`.
@@ -56,7 +58,11 @@ const VOLUME_STEP: f32 = 0.05;
 const SMALLEST: (f32, f32) = (720.0, 420.0);
 const MINI: (f32, f32) = (400.0, 225.0);
 const MINI_SMALLEST: (f32, f32) = (256.0, 144.0);
-const CONTROLS_H: f32 = 78.0;
+/// How long live waits for the viewer's own address before it settles for the plain one.
+const HOLD_S: f64 = 5.0;
+const CONTROLS_H: f32 = 80.0;
+/// Where the controls have room for the volume slider too.
+const ROOMY_W: f32 = 600.0;
 
 /// As thin as fits the window's own buttons, which sit centred in it.
 const HEADER_H: f32 = 32.0;
@@ -124,8 +130,10 @@ struct State {
     /// Only made outside Iceland, where signing in matters.
     account: Option<Account>,
     signed_in: bool,
-    /// The live stream's plain address, while its signed-in one is on the way.
-    unlocking_live: Option<String>,
+    /// The live stream's plain address while it waits for the viewer's own, and when to settle for it.
+    held_live: Option<(String, f64)>,
+    /// The plain address playing live, which the viewer's own can take over from.
+    plain_live: Option<String>,
     waker: Option<Waker>,
     programmes: Vec<Programme>,
     schedule_error: bool,
@@ -134,11 +142,19 @@ struct State {
     days: Latest<Result<Vec<Programme>, String>>,
     /// `None` while loading.
     day_programmes: Option<Result<Vec<Programme>, String>>,
+    /// When to ask for that day again after failing to get it.
+    day_retry_at: Option<f64>,
     /// The first day of the month the calendar shows, while it is open.
     calendar: Option<NaiveDate>,
     /// The programme showing its description, and the one today's list last scrolled to.
     open: Option<DateTime<Utc>>,
     scrolled_to: Option<DateTime<Utc>>,
+    /// Top and bottom of today's list and of that programme in it, and whether the viewer has it in
+    /// view, which is looked at again after scrolling.
+    list_span: (f32, f32),
+    on_span: (f32, f32),
+    on_in_view: bool,
+    scrolled: bool,
     now: DateTime<Utc>,
     playback: Playback,
     on_tv: bool,
@@ -197,16 +213,22 @@ impl State {
             episodes: Latest::default(),
             account: None,
             signed_in: false,
-            unlocking_live: None,
+            held_live: None,
+            plain_live: None,
             waker: None,
             programmes: Vec::new(),
             schedule_error: false,
             day: None,
             days: Latest::default(),
             day_programmes: None,
+            day_retry_at: None,
             calendar: None,
             open: None,
             scrolled_to: None,
+            list_span: (0.0, 0.0),
+            on_span: (0.0, 0.0),
+            on_in_view: true,
+            scrolled: false,
             now: Utc::now(),
             playback: Playback::Loading,
             on_tv: false,
@@ -243,7 +265,7 @@ impl State {
 
     fn request_stream(&mut self) {
         self.show = None;
-        self.unlocking_live = None;
+        self.forget_live();
         self.retry_at = None;
         self.playback = Playback::Loading;
         self.timeline = None;
@@ -258,13 +280,13 @@ impl State {
         show.resume = self.settings.place(&episode).map(|w| w.at);
         self.show = Some(show);
         self.show_series.request(episode.serie, catalog::fetch_serie);
-        self.unlocking_live = None;
+        self.forget_live();
         self.retry_at = None;
         self.playback = Playback::Loading;
         self.timeline = None;
         self.following = false;
         self.seek_until = 0.0;
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             p.unload();
         }
         self.episodes.request(episode, guide::fetch_episode);
@@ -506,7 +528,7 @@ impl State {
         if let Some(show) = &mut self.show {
             show.step = Step::Playing;
         }
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             p.load(address);
         }
     }
@@ -543,15 +565,28 @@ impl State {
         match &mut self.account {
             Some(account) if self.geoblock && self.signed_in => {
                 account.address_for(&stream.url);
-                self.unlocking_live = Some(stream.url);
+                self.held_live = Some((stream.url, self.clock + HOLD_S));
             }
-            _ => self.load(&stream.url),
+            _ => self.load_plain(stream.url),
         }
     }
 
-    fn load(&self, address: &str) {
-        if let Some(p) = &self.player {
+    fn load(&mut self, address: &str) {
+        if let Some(p) = &mut self.player {
             p.load(address);
+        }
+    }
+
+    fn load_plain(&mut self, address: String) {
+        self.load(&address);
+        self.plain_live = Some(address);
+    }
+
+    /// Nothing asked for live matters any more.
+    fn forget_live(&mut self) {
+        (self.held_live, self.plain_live) = (None, None);
+        if let Some(p) = &mut self.player {
+            p.drop_next();
         }
     }
 
@@ -563,18 +598,31 @@ impl State {
                 if yes {
                     self.unlock();
                 }
-                // Live has a stream of its own for signed-in viewers abroad.
-                if new && self.show.is_none() && self.following {
-                    self.request_stream();
+                // Live has a stream of its own for signed-in viewers abroad. The plain one plays
+                // until it is ready.
+                if new && let (Some(url), Some(account)) = (&self.plain_live, &mut self.account) {
+                    account.address_for(url);
                 }
                 return;
             }
             Answer::Address { url, own } => (url, Ok(own)),
             Answer::Unreachable { url } => (url, Err(())),
         };
-        if self.unlocking_live.as_ref() == Some(&url) {
-            self.unlocking_live = None;
-            self.load(&own.ok().flatten().unwrap_or(url));
+        if self.held_live.as_ref().is_some_and(|(held, _)| *held == url) {
+            self.held_live = None;
+            match own {
+                Ok(Some(own)) => self.load(&own),
+                _ => self.load_plain(url),
+            }
+            return;
+        }
+        if self.plain_live.as_ref() == Some(&url) {
+            if let Ok(Some(own)) = own {
+                self.plain_live = None;
+                if let Some(p) = &mut self.player {
+                    p.change_to(&own);
+                }
+            }
             return;
         }
         let Some(show) = self.show.as_mut().filter(|s| s.step == Step::Unlocking(url.clone())) else {
@@ -599,9 +647,44 @@ impl State {
         self.day_programmes = None;
         self.open = None;
         self.scrolled_to = None;
+        self.request_day();
+    }
+
+    fn request_day(&mut self) {
+        self.day_retry_at = None;
         if let Some(day) = self.day {
             self.days.request((self.channel, day), guide::fetch_schedule);
         }
+    }
+
+    /// Today's schedule, asked for again soon if it couldn't be had.
+    fn schedule_came(&mut self, programmes: Result<Vec<Programme>, String>) {
+        self.schedule_error = programmes.is_err();
+        match programmes {
+            Ok(programmes) => self.programmes = programmes,
+            Err(_) => self.refresh_at = self.clock + RETRY_S,
+        }
+    }
+
+    /// When the schedule that couldn't be had is asked for again, in words. `None` if nothing failed.
+    fn schedule_retry(&self) -> Option<String> {
+        let at = match (self.day, &self.day_programmes) {
+            (None, _) if self.programmes.is_empty() && self.schedule_error => {
+                // Further off is the usual refresh, set when the new try began.
+                Some(self.refresh_at).filter(|at| at - self.clock <= RETRY_S)
+            }
+            (Some(_), Some(Err(_))) => self.day_retry_at,
+            _ => return None,
+        };
+        Some(match at {
+            None => "Reyni aftur…".into(),
+            Some(at) => format!("Reyni aftur eftir {}", seconds((at - self.clock).ceil().max(1.0) as u32)),
+        })
+    }
+
+    fn day_came(&mut self, programmes: Result<Vec<Programme>, String>) {
+        self.day_retry_at = programmes.is_err().then_some(self.clock + RETRY_S);
+        self.day_programmes = Some(programmes);
     }
 
     fn toggle_calendar(&mut self) {
@@ -632,6 +715,7 @@ impl State {
             && self.scrolled_to != next
         {
             self.scrolled_to = next;
+            self.on_in_view = true;
             tx.scroll_key_to(start.to_rfc3339(), 4.0);
         }
     }
@@ -643,7 +727,7 @@ impl State {
         self.channel = channel;
         self.programmes.clear();
         self.schedule_error = false;
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             p.unload();
         }
         self.request_stream();
@@ -701,7 +785,7 @@ impl State {
 
     fn go_live(&mut self, clock: f64) {
         if self.show.is_some() {
-            if let Some(p) = &self.player {
+            if let Some(p) = &mut self.player {
                 p.unload();
             }
             return self.request_stream();
@@ -830,8 +914,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     let signing_in = s.account.as_ref().is_some_and(Account::is_signing_in);
     tx.wake_after(match &s.output {
+        _ if s.player.as_ref().is_some_and(TvPlayer::is_changing) => CHANGE_TICK,
         _ if signing_in => SIGN_IN_TICK,
         Some(_) => TV_TICK,
+        // Often enough for the countdown not to skip a second.
+        None if s.schedule_retry().is_some() => TV_TICK,
         None => TICK,
     });
 
@@ -853,13 +940,17 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     for answer in answers {
         s.answered(answer);
     }
-    match s.schedules.take() {
-        Some(Ok(programmes)) => (s.programmes, s.schedule_error) = (programmes, false),
-        Some(Err(_)) => s.schedule_error = true,
-        None => {}
+    if let Some((url, _)) = s.held_live.take_if(|(_, until)| clock >= *until) {
+        s.load_plain(url);
+    }
+    if let Some(programmes) = s.schedules.take() {
+        s.schedule_came(programmes);
     }
     if let Some(programmes) = s.days.take() {
-        s.day_programmes = Some(programmes);
+        s.day_came(programmes);
+    }
+    if s.day_retry_at.is_some_and(|at| clock >= at) {
+        s.request_day();
     }
     if clock >= s.refresh_at {
         s.refresh_at = clock + REFRESH_S;
@@ -869,13 +960,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // A failed live stream stays failed, so ask for the address again after a pause.
     if s.retry_at.is_some_and(|at| clock >= at) {
         s.request_stream();
-        if let Some(p) = &s.player {
+        if let Some(p) = &mut s.player {
             p.unload();
         }
     }
     let output = s.player.as_mut().and_then(TvPlayer::output);
     s.set_output(output);
     if let Some(p) = &mut s.player {
+        p.follow_next(s.dragging.is_some() || clock < s.seek_until);
         s.on_tv = p.on_tv();
         if let Some(e) = stream_error {
             s.playback = Playback::Failed(e);
@@ -1017,6 +1109,17 @@ fn help_with_key(button: &str, help: &str) -> String {
     format!("{help} ({key})")
 }
 
+/// "1 sekúndu", "2 sekúndur", as after "eftir". Icelandic counts 21, 31 and 101 as one, but not 11.
+fn seconds(n: u32) -> String {
+    let one = n % 10 == 1 && n % 100 != 11;
+    format!("{n} {}", if one { "sekúndu" } else { "sekúndur" })
+}
+
+/// A programme's name, its episode and what it is about, each on its own line.
+fn programme_help(title: &str, part: &str, description: &str) -> String {
+    [title, part, description].map(str::trim).into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 fn icon_button(key: &'static str, glyph: &'static Icon, help: &str, color: Color) -> El {
     let t = tok::theme(true);
     el().key(key).role("button").label(help).help(help_with_key(key, help)).help_above().focusable(true)
@@ -1141,7 +1244,7 @@ fn account_menu(tx: &mut Tx) {
     });
 }
 
-fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
+fn controls(s: &State, cx: &Cx<State>, width: f32, full: bool) -> El {
     let t = tok::theme(true);
     let programme = match &s.show {
         Some(show) => Some(&show.programme),
@@ -1157,13 +1260,14 @@ fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
 
     let mut title = row().grow(1.0).shrink().px(8.0).gap(10.0).items_center();
     if let Some(p) = programme {
-        let mut name = text(p.title.clone()).font(type_::TITLE).color(t.text).truncate().shrink();
-        if !p.description.trim().is_empty() {
-            name = name.help(p.description.trim()).help_above();
-        }
-        title = title.child(name);
-        if let Some(part) = s.show.as_ref().and_then(Show::part).filter(|part| !part.title.is_empty()) {
-            title = title.child(text(part.title.clone()).font(type_::LABEL).color(t.text_secondary).truncate().shrink());
+        let part = s.show.as_ref().and_then(Show::part).map_or("", |part| part.title.trim());
+        // The names may be cut short, so the help has them whole.
+        let whole = programme_help(&p.title, part, &p.description);
+        let name = text(p.title.clone()).font(type_::TITLE).color(t.text).truncate().shrink();
+        title = title.child(name.help(whole.clone()).help_above());
+        if !part.is_empty() {
+            let part = text(part.to_owned()).font(type_::LABEL).color(t.text_secondary).truncate().shrink();
+            title = title.child(part.help(whole).help_above());
         }
         if let Some(t) = s.timeline.filter(|_| s.show.is_some()) {
             let place = format!("{} / {}", length(t.at), length(t.end));
@@ -1178,7 +1282,7 @@ fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
     let notice = match (s.show.as_ref().map(|show| &show.step), &s.playback) {
         (Some(Step::Failed(why)), _) => Some(("Næ ekki að spila þáttinn", why.clone())),
         (Some(Step::Locked(_)), _) => None,
-        (_, Playback::Loading) => Some(("Hleð…", String::new())),
+        (_, Playback::Loading) => Some(("Augnablik…", String::new())),
         (_, Playback::Failed(why)) => Some(("Næ ekki sambandi, reyni aftur", why.clone())),
         _ => None,
     };
@@ -1203,8 +1307,12 @@ fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
                 .on_press(State::play_next),
         );
     }
-    buttons = buttons.child(sound.on_press(State::toggle_mute))
-        .child(volume_bar(s))
+    buttons = buttons.child(sound.on_press(State::toggle_mute));
+    // In the narrowest window the buttons need its room.
+    if width >= ROOMY_W {
+        buttons = buttons.child(volume_bar(s));
+    }
+    buttons = buttons
         .child(title);
     if s.geoblock && s.account.is_some() {
         buttons = buttons.child(if s.signed_in {
@@ -1240,7 +1348,7 @@ fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
     }
     buttons = buttons.child(el().key("airplay").size(34.0, 34.0).native_view(&s.picker));
 
-    col().w_full().px(12.0).pt(8.0).pb(8.0).gap(2.0)
+    col().w_full().h(CONTROLS_H).px(12.0).pt(8.0).pb(8.0).gap(2.0)
         .child(row().w_full().gap(8.0).items_center().child(scrub_bar(s, cx)).child(live_button(s)))
         .child(buttons)
 }
@@ -1473,7 +1581,7 @@ fn full_view(s: &State, cx: &mut Cx<State>) -> El {
     if s.controls_shown {
         root = root.child(
             el().key("over").absolute(0.0, h - CONTROLS_H).size(w, CONTROLS_H).fill(Color::srgba(0x1414_14d9))
-                .child(controls(s, cx, cx.is_full_screen()))
+                .child(controls(s, cx, w, cx.is_full_screen()))
                 // So that a near miss of a button doesn't put them away.
                 .on_press(|_: &mut State| {}),
         );
@@ -1533,7 +1641,7 @@ fn header_buttons(s: &State, cx: &Cx<State>) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     // So that space keeps meaning pause after a button was clicked.
     cx.keyboard_focus_only();
-    // Rune may leave the schedule out if it is first drawn while the window is still growing.
+    // Rune may leave rows out of the schedule if it is first drawn while the window is still growing.
     let growing = s.growing.is_some_and(|(width, until)| s.clock < until && cx.window_size().0 + 1.0 < width);
     if s.mini.is_some() || growing {
         return mini_view(s, cx);
@@ -1576,12 +1684,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = if s.browse.open || s.settings_open { header } else { header.child(tabs) };
 
     let (programmes, note) = match (s.day, &s.day_programmes) {
-        (None, _) if s.programmes.is_empty() && s.schedule_error => (&[][..], "Dagskrá næst ekki"),
-        (None, _) => (&s.programmes[..], ""),
-        (Some(_), None) => (&[][..], "Hleð…"),
-        (Some(_), Some(Err(_))) => (&[][..], "Dagskrá næst ekki"),
-        (Some(_), Some(Ok(p))) if p.is_empty() => (&[][..], "Engin dagskrá"),
-        (Some(_), Some(Ok(p))) => (&p[..], ""),
+        (None, _) if s.programmes.is_empty() && s.schedule_error => (&[][..], Some((&icons::NO_CONNECTION, "Ekki er hægt að sækja dagskrána"))),
+        (None, _) => (&s.programmes[..], None),
+        (Some(_), None) => (&[][..], Some((&icons::CALENDAR, "Augnablik…"))),
+        (Some(_), Some(Err(_))) => (&[][..], Some((&icons::NO_CONNECTION, "Ekki er hægt að sækja dagskrána"))),
+        (Some(_), Some(Ok(p))) if p.is_empty() => (&[][..], Some((&icons::CALENDAR, "Engin dagskrá"))),
+        (Some(_), Some(Ok(p))) => (&p[..], None),
     };
     let current = match &s.show {
         Some(show) => programmes.iter().position(|p| *p == show.programme),
@@ -1594,14 +1702,43 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_mount(|s: &mut State, tx: &mut Tx| {
             s.scrolled_to = None;
             s.follow_guide(tx);
+        })
+        // What is on stays in view when the window changes size, unless the viewer scrolled away.
+        .on_layout_tx(|s: &mut State, [_, y, _, h], tx| {
+            let resized = (s.list_span.1 - s.list_span.0 - h).abs() > 0.5;
+            if resized && std::mem::take(&mut s.scrolled) {
+                s.on_in_view = s.on_span.1 > s.list_span.0 && s.on_span.0 < s.list_span.1;
+            }
+            s.list_span = (y, y + h);
+            if resized && s.on_in_view {
+                s.scrolled_to = None;
+                s.follow_guide(tx);
+            }
+        })
+        .on_scroll_offset_state(|s: &mut State, at, tx| {
+            // The app's own jumps don't count.
+            s.scrolled |= !matches!(at.source, ScrollSource::None | ScrollSource::Programmatic);
+            tx.live_only();
         });
     for (i, p) in programmes.iter().enumerate() {
-        list = list.child(programme_row(s, p, Some(i) == current));
+        let mut row = programme_row(s, p, Some(i) == current);
+        if s.scrolled_to == Some(p.start) {
+            row = row.on_layout_tx(|s: &mut State, [_, y, _, h], tx| {
+                s.on_span = (y, y + h);
+                tx.live_only();
+            });
+        }
+        list = list.child(row);
     }
-    if !note.is_empty() {
-        list = list.child(
-            row().px(8.0).py(7.0).child(text(note).font(type_::BODY).color(t.text_secondary)),
-        );
+    if let Some((glyph, words)) = note {
+        // In place of the list, in the middle of the room it has.
+        list = col().key("guide-note").w(GUIDE_W).grow(1.0).shrink().px(24.0).pb(HEADER_H).gap(12.0)
+            .items_center().justify_center()
+            .child(icon(glyph, 44.0).color(t.text_secondary))
+            .child(text(words).font(type_::BODY).color(t.text_secondary));
+        if let Some(retry) = s.schedule_retry() {
+            list = list.child(text(retry).font(type_::LABEL).color(t.text_secondary).opacity(0.7));
+        }
     }
 
     let mut side = col().w(GUIDE_W).h_full();
@@ -1609,30 +1746,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         side = side.child(calendar(month, day, today));
     }
 
+    // From the window and not from the last layout, which would keep the old size open when the
+    // window shrinks and push the controls out of it.
+    let (window_w, window_h) = cx.window_size();
+    let side_w = if s.browse.open && !s.settings_open { 0.0 } else { GUIDE_W };
+    let (main_w, main_h) = ((window_w - side_w).max(0.0), (window_h - HEADER_H - CONTROLS_H).max(0.0));
     let main = if s.browse.open {
-        let mut pages = el().key("pages").w_full().grow(1.0).shrink()
+        let pages = el().key("pages").w_full().grow(1.0).shrink()
             .child(col().w_full().h_full().child(browse::view(s, cx)));
         // What is playing stays in sight, and a press goes back to it.
-        if let Some([w, h]) = cx.layout_size("pages") {
-            let (small_w, small_h) = (208.0, 117.0);
-            pages = pages.child(
-                el().key("preview").role("button").label("Aftur í myndina").absolute(w - small_w - 16.0, h - small_h - 16.0)
-                    .size(small_w, small_h).cursor(Cursor::Pointer).shadow(6.0, 20.0, Color::srgba(0x0000_0099))
-                    .child(el().key("video").size(small_w, small_h).native_view_under(&s.video).inert())
-                    .on_press(|s: &mut State| s.browse.open = false),
-            );
-        }
-        pages
+        let (small_w, small_h) = (208.0, 117.0);
+        pages.child(
+            el().key("preview").role("button").label("Aftur í myndina")
+                .absolute(main_w - small_w - 16.0, main_h - small_h - 16.0)
+                .size(small_w, small_h).cursor(Cursor::Pointer).shadow(6.0, 20.0, Color::srgba(0x0000_0099))
+                .child(el().key("video").size(small_w, small_h).native_view_under(&s.video).inert())
+                .on_press(|s: &mut State| s.browse.open = false),
+        )
     } else {
         // The picture's own shape, so no black strips show around it, centred in a taller window.
-        let video = match cx.layout_size("stage") {
-            Some([w, h]) => picture(s, w, h.min(w * 9.0 / 16.0)),
-            None => picture(s, 0.0, 0.0).w_full().grow(1.0),
-        };
+        let video = picture(s, main_w, main_h.min(main_w * 9.0 / 16.0));
         col().key("stage").w_full().grow(1.0).justify_center().child(video)
     };
     let mut body = row().w_full().grow(1.0).shrink()
-        .child(col().h_full().grow(1.0).shrink().child(main).child(controls(s, cx, false)));
+        .child(col().h_full().grow(1.0).shrink().child(main).child(controls(s, cx, main_w, false)));
     if s.settings_open {
         body = body.child(col().w(GUIDE_W).h_full().child(preferences::view(s)));
     } else if !s.browse.open {
@@ -1914,6 +2051,7 @@ mod tests {
     fn hovering_a_button_shows_its_key() {
         let help = |key| help_with_key(key, "Hjálp");
         assert_eq!((help("mute"), help("account")), ("Hjálp (M)".into(), "Hjálp".into()));
+        assert_eq!(programme_help("Elixír", "Þáttur 1 af 8", " "), "Elixír\nÞáttur 1 af 8");
         // Both buttons show while browsing, and mean different things.
         let mut state = State::new();
         sample(&mut state);
@@ -1996,6 +2134,94 @@ mod tests {
         assert!(!rt.state.filled && rt.find("day").is_some());
         rt.state.filled = true;
         assert!(type_key(&mut rt.state, Key::Escape) && !rt.state.filled);
+    }
+
+    #[test]
+    fn everything_still_fits_after_the_window_shrinks() {
+        for browsing in [false, true] {
+            let mut state = State::new();
+            sample(&mut state);
+            state.browse = Browse::sample(sample_panels(), None);
+            state.browse.open = browsing;
+            let mut rt = Runtime::new(state, view, (1500.0, 950.0), Env::default());
+            rt.frame(0.0);
+            rt.frame(0.1);
+            for (i, (w, h)) in [(1300.0, 800.0), (1127.0, 419.0), (720.0, 420.0), (1127.0, 420.0)].into_iter().enumerate() {
+                rt.set_viewport((w, h), 1.0);
+                for frame in 0..3 {
+                    rt.frame(1.0 + i as f64 + f64::from(frame) / 60.0);
+                }
+                let (x, y) = rt.find("play").unwrap();
+                assert!(x < w && y < h && y > h - CONTROLS_H, "{w}x{h}: play is at {x} {y}");
+                let (x, y) = rt.find("video").unwrap();
+                let (right, bottom) = if browsing { (w, h) } else { (w - GUIDE_W, h - CONTROLS_H) };
+                assert!(x < right && y > HEADER_H && y < bottom, "{w}x{h}: video is at {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_button_has_room_in_the_narrowest_window() {
+        let mut state = State::new();
+        sample(&mut state);
+        sample_show(&mut state);
+        let mut rt = Runtime::new(state, view, SMALLEST, Env::default());
+        rt.frame(0.0);
+        rt.frame(0.1);
+        // The account button, which needs a real sign-in page, takes the room of one more.
+        let (x, _) = rt.find("airplay").unwrap();
+        let (before, _) = rt.find("full-screen").unwrap();
+        assert!(rt.find("next-episode").is_some());
+        assert!(x <= SMALLEST.0 - GUIDE_W - 12.0 - 17.0 + 0.5, "{x}");
+        let (mute, _) = rt.find("mute").unwrap();
+        let (subtitles, _) = rt.find("subtitles").unwrap();
+        assert!(subtitles - mute >= 2.0 * (x - before), "{mute} {subtitles}");
+    }
+
+    #[test]
+    fn what_is_on_stays_in_view_when_the_window_changes_size() {
+        let mut state = State::new();
+        sample(&mut state);
+        // The sample watches a second behind.
+        let now = state.now - chrono::Duration::minutes(1);
+        let programme = state.programmes[0].clone();
+        let hour = chrono::Duration::hours(1);
+        // The last one is on, so a tall window shows it at the bottom.
+        state.programmes =
+            (-25..1).map(|h| Programme { start: now + hour * h, end: now + hour * (h + 1), ..programme.clone() }).collect();
+        let on = now.to_rfc3339();
+        let mut rt = Runtime::new(state, view, (1060.0, 800.0), Env::default());
+        let mut clock = 0.0;
+        let mut settle = |rt: &mut Runtime<State>, frames: usize| {
+            for _ in 0..frames {
+                clock += 1.0 / 60.0;
+                rt.frame(clock);
+            }
+        };
+        settle(&mut rt, 3);
+        let seen = |rt: &mut Runtime<State>, h: f32| rt.find(&on).is_some_and(|(_, y)| (HEADER_H..h).contains(&y));
+        for h in [700.0, 600.0, 500.0, 420.0, 800.0, 420.0] {
+            rt.set_viewport((1060.0, h), 1.0);
+            settle(&mut rt, 3);
+            assert!(seen(&mut rt, h), "{h}");
+        }
+        // Scrolled up to this morning, it stays there.
+        rt.wheel(950.0, 200.0, 600.0);
+        settle(&mut rt, 120);
+        assert!(!seen(&mut rt, 420.0));
+        for h in [500.0, 440.0] {
+            rt.set_viewport((1060.0, h), 1.0);
+            settle(&mut rt, 3);
+            assert!(!seen(&mut rt, h), "{h}");
+        }
+        // Back at what is on, it follows again.
+        rt.wheel(950.0, 200.0, -2000.0);
+        settle(&mut rt, 120);
+        for h in [800.0, 420.0] {
+            rt.set_viewport((1060.0, h), 1.0);
+            settle(&mut rt, 3);
+            assert!(seen(&mut rt, h), "{h}");
+        }
     }
 
     fn playing_id(s: &State) -> &str {
@@ -2158,6 +2384,78 @@ mod tests {
         s.show.as_mut().unwrap().step = Step::Unlocking(url.clone());
         s.answered(Answer::Address { url, own: Some("https://x/own".into()) });
         assert_eq!(step(&s), Step::Playing);
+    }
+
+    #[test]
+    fn seconds_are_counted_in_icelandic() {
+        for n in [1, 21, 31, 101, 121] {
+            assert_eq!(seconds(n), format!("{n} sekúndu"));
+        }
+        for n in [2, 5, 10, 11, 12, 19, 20, 22, 111, 211] {
+            assert_eq!(seconds(n), format!("{n} sekúndur"));
+        }
+    }
+
+    #[test]
+    fn a_schedule_that_fails_is_asked_for_again_soon() {
+        let mut s = State::new();
+        sample(&mut s);
+        let programmes = s.programmes.clone();
+        s.clock = 100.0;
+        s.schedule_came(Err("offline".into()));
+        // What it had already stays.
+        assert_eq!((s.refresh_at, s.schedule_error, &s.programmes), (100.0 + RETRY_S, true, &programmes));
+        s.refresh_at = 700.0;
+        s.schedule_came(Ok(programmes.clone()));
+        assert_eq!((s.refresh_at, s.schedule_error), (700.0, false));
+
+        s.day_came(Err("offline".into()));
+        assert_eq!(s.day_retry_at, Some(100.0 + RETRY_S));
+        s.day_came(Ok(programmes));
+        assert_eq!(s.day_retry_at, None);
+        // It counts down to the next try.
+        s.show_day(guide::tv_day(s.now) + chrono::Duration::days(1));
+        assert_eq!(s.schedule_retry(), None);
+        s.day_came(Err("offline".into()));
+        let said = |s: &mut State, clock: f64| {
+            s.clock = clock;
+            s.schedule_retry().unwrap()
+        };
+        assert_eq!(said(&mut s, 100.0), "Reyni aftur eftir 5 sekúndur");
+        assert_eq!(said(&mut s, 103.5), "Reyni aftur eftir 2 sekúndur");
+        assert_eq!(said(&mut s, 104.5), "Reyni aftur eftir 1 sekúndu");
+        s.request_day();
+        assert_eq!(said(&mut s, 105.0), "Reyni aftur…");
+        // Going back to today leaves nothing to ask for.
+        s.day_came(Err("offline".into()));
+        s.show_day(guide::tv_day(s.now));
+        assert_eq!(s.day_retry_at, None);
+    }
+
+    #[test]
+    fn live_plays_the_plain_stream_until_the_viewers_own_is_there() {
+        let url = "https://x/live.m3u8".to_owned();
+        let own = |url: &str, own: Option<&str>| Answer::Address { url: url.into(), own: own.map(Into::into) };
+        let mut s = State::new();
+        s.load_live(Stream { url: url.clone(), geoblock: true });
+        assert_eq!((&s.plain_live, &s.held_live), (&Some(url.clone()), &None));
+        // Signing in doesn't ask for the stream again, which would black out the picture.
+        s.playback = Playback::Playing;
+        s.answered(Answer::SignedIn(true));
+        assert_eq!(s.playback, Playback::Playing);
+        s.answered(own("https://x/other.m3u8", Some("https://x/b")));
+        assert_eq!(s.plain_live, Some(url.clone()));
+        s.answered(own(&url, Some("https://x/own")));
+        assert_eq!(s.plain_live, None);
+
+        // Already signed in, it waits for its own address, and takes the plain one if there is none.
+        s.held_live = Some((url.clone(), 5.0));
+        s.answered(own(&url, None));
+        assert_eq!((&s.plain_live, &s.held_live), (&Some(url.clone()), &None));
+        // Another channel: an answer that comes late is for nothing.
+        s.forget_live();
+        s.answered(own(&url, Some("https://x/own")));
+        assert_eq!((&s.plain_live, &s.held_live), (&None, &None));
     }
 
     #[test]

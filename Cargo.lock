@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "imbakassinn"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64",
  "block2",
@@ -1132,7 +1132,6 @@ dependencies = [
  "rune-present",
  "rune-render-core",
  "rune-staging",
- "rune-wgsl",
  "rune-win32",
 ]
 
