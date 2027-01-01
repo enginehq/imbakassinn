@@ -1,0 +1,60 @@
+/* Everything here comes from the app's icon, a TV test card: its colours, and the row of black blocks. */
+@font-face { font-family: Anybody; src: url(/fonts/anybody.woff2) format("woff2"); font-weight: 100 900; font-stretch: 50% 150%; font-display: swap }
+@font-face { font-family: "Albert Sans"; src: url(/fonts/albert-sans.woff2) format("woff2"); font-weight: 400 700; font-display: swap }
+:root { --blue: #2a49c8; --yellow: #f7c927; --black: #111216; --white: #fff; --edge: clamp(1.25rem, 5vw, 5rem) }
+* { box-sizing: border-box; margin: 0 }
+html { background: var(--black); -webkit-text-size-adjust: 100% }
+body { font: 400 1.125rem/1.55 "Albert Sans", system-ui, sans-serif; color: var(--white); background: var(--blue); overflow-x: clip }
+a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px }
+a:hover { text-decoration-thickness: 2px }
+:focus-visible { outline: 3px solid var(--yellow); outline-offset: 4px; border-radius: 4px }
+h1, dt, .name, .get, .thursday { font-family: Anybody, system-ui, sans-serif }
+
+header { display: flex; justify-content: space-between; align-items: center; padding: .75rem var(--edge) }
+.name { display: flex; align-items: center; gap: .6rem; font-weight: 750; font-stretch: 110%; text-decoration: none }
+
+.get { display: inline-block; padding: .95rem 1.6rem; border-radius: 1rem; background: var(--yellow); color: var(--black); font-weight: 750; font-stretch: 105%; line-height: 1.2; text-decoration: none }
+.get:hover { background: #ffdb57 }
+.get:focus-visible { outline-color: var(--white); border-radius: 1rem }
+
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: clamp(2rem, 5vw, 5rem); padding: clamp(2rem, 5vw, 4.5rem) var(--edge) clamp(3rem, 7vw, 6rem) }
+h1 { font-size: clamp(1.6rem, 4.2vw, 4.4rem); font-weight: 800; font-stretch: 120%; line-height: 1.2; letter-spacing: -.02em }
+.hero h1 { white-space: nowrap }
+.lead { max-width: 34em; margin-top: 1.5rem; font-size: clamp(1.15rem, 1.5vw, 1.35rem) }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; margin-top: 2rem; font-size: 1.15rem }
+.needs { margin-top: 1rem; font-size: 1rem }
+/* Larger than its column, so it runs off the edge like a set that's too close. */
+.card { width: 122%; max-width: none; height: auto; animation: on .7s cubic-bezier(.2, .9, .25, 1) both }
+@keyframes on { 0% { transform: scale(.6, .004) } 45% { transform: scale(1, .012) } 100% { transform: none } }
+
+.blocks { height: clamp(2rem, 5vw, 4.5rem); background: repeating-linear-gradient(90deg, var(--black) 0 calc(100% / 13), #f7f2e4 0 calc(200% / 13)) }
+
+.app { padding: clamp(3rem, 8vw, 7rem) var(--edge); background: var(--white); color: var(--black) }
+.window { position: relative; max-width: 72rem; margin: 0 auto; border-radius: clamp(6px, 1vw, 12px); overflow: hidden; background: #1f1f1f }
+.ui { display: block; width: 100%; height: auto }
+/* Where the video goes in app.png, which is 2120 by 1114. */
+.screen { position: absolute; left: 0; top: 5.835%; width: 74.53%; height: 79.71%; background: var(--black) }
+.screen img { position: absolute; inset: 9% 0; width: 100%; height: 82% }
+.window i { position: absolute; top: 1.9%; left: 1.35%; width: 1.15%; aspect-ratio: 1; border-radius: 50%; background: #ff5f57 }
+.window i:nth-of-type(2) { left: 3.25%; background: #febc2e }
+.window i:nth-of-type(3) { left: 5.15%; background: #28c840 }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 2.5rem clamp(2rem, 4vw, 4rem); max-width: 72rem; margin: clamp(3rem, 6vw, 5rem) auto 0 }
+dt { display: flex; align-items: center; gap: .6rem; margin-bottom: .4rem; font-size: 1.35rem; font-weight: 750; font-stretch: 108%; line-height: 1.2 }
+/* The app's own icons, from src/icons.rs. */
+dt svg { flex: none; width: 1.75rem; height: 1.75rem }
+
+footer { padding: clamp(3rem, 6vw, 5rem) var(--edge); background: var(--black) }
+footer p { max-width: 42em }
+.thursday { max-width: 24em !important; margin-bottom: 1.5rem; font-size: clamp(1.35rem, 2.4vw, 2rem); font-weight: 650; font-stretch: 108%; line-height: 1.25; text-wrap: balance }
+
+.lost { min-height: 100svh; display: grid; place-content: center; justify-items: center; gap: 1.5rem; padding: var(--edge); text-align: center }
+.lost .lead { margin: 0 }
+
+@media (max-width: 52rem) {
+  .hero { grid-template-columns: minmax(0, 1fr) }
+  .hero h1 { font-size: min(7.9vw, 4rem) }
+  .card { width: 100%; max-width: 26rem; margin: 0 auto }
+}
+/* Keeps each text to two lines on the smallest phones. */
+@media (max-width: 22rem) { dd { font-size: 1rem; letter-spacing: -.01em } }
+@media (prefers-reduced-motion: reduce) { .card { animation: none } }

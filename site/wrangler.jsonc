@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "imbakassinn",
+  // Engine Apps account.
+  "account_id": "6b488a643993a16bf76344bb1e94d0b4",
+  "compatibility_date": "2026-09-15",
+  "assets": { "directory": "./public", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "imbakassinn.app", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}

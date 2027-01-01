@@ -1884,6 +1884,22 @@ fn sample_show(s: &mut State) {
 const SCENES: &[(&str, fn(&mut State))] = &[
     #[cfg(debug_assertions)]
     ("live", sample),
+    // The picture on the website: see scripts/site-picture.sh.
+    #[cfg(debug_assertions)]
+    ("site", |s| {
+        sample(s);
+        s.now = NaiveDate::from_ymd_opt(2027, 1, 7).unwrap().and_hms_opt(20, 10, 0).unwrap().and_utc();
+        s.volume = 0.7;
+        let day = [
+            (-250, "Jólastundin"), (-220, "Húsið við höfnina"), (-165, "Kór kvöldsins"), (-130, "Fuglar á ferð"),
+            (-95, "Stundin okkar"), (-65, "Krakkafréttir"), (-50, "Matur og menning"), (-10, "Fréttir"), (20, "Íþróttir"),
+            (25, "Veður"), (35, "Fimmtudagskvöld"), (85, "Ljósin í bænum"), (130, "Tíufréttir"), (145, "Kvöldmyndin"), (250, "Dagskrárlok"),
+        ];
+        let template = s.programmes[0].clone();
+        let at = |minutes: i32| s.now + chrono::Duration::minutes(minutes.into());
+        let ends = day.iter().skip(1).map(|(from, _)| *from).chain([255]);
+        s.programmes = day.iter().zip(ends).map(|((from, title), to)| Programme { start: at(*from), end: at(to), title: (*title).into(), ..template.clone() }).collect();
+    }),
     #[cfg(debug_assertions)]
     ("behind", |s| {
         sample(s);

@@ -8,3 +8,33 @@
 - The app icon is drawn by `scripts/icon.swift`. Run it after changing the design, then bundle.
 - To release: raise the version in `Cargo.toml`, commit, tag it `v` and the version, and run
   `scripts/release.sh`. It signs with Engine's certificate and has Apple notarize the app.
+- `site` is the website, https://imbakassinn.app: static files in `site/public`, in Icelandic, on the
+  Engine Apps account at Cloudflare. Keep it true in the same change as the app: when a feature is
+  added, changed or removed, or the app needs another macOS or Mac, change the text in
+  `site/public/index.html`. When the window looks different, run `scripts/site-picture.sh`. When the
+  icon changes, redraw `card.svg`, `icon.svg`, `icon.png` and `og.png` there. Show nothing RÚV has made.
+- The website finds the newest version by itself, in `site/public/newest.js`: GitHub's latest release,
+  and in it the file `Imbakassinn-<version>.zip`. Keep that name. When the Windows app comes, give its
+  file another name, and turn "Væntanlegt fyrir Windows" into a second download button.
+- After a release, or a change to the site, publish it with `cd site && wrangler deploy`, when asked to
+  push. `wrangler dev` there shows it on this Mac first.
+
+## Icelandic wording
+
+For the app and the website. Write what an Icelander would say, not English in Icelandic words. Speak to
+the viewer and tell them what to do ("Haltu áfram", "Sendu yfir"), rather than describe what the app
+does. Leave out what is obvious. On the website each feature is a heading and exactly two short lines.
+
+| Not | But | Why |
+| --- | --- | --- |
+| Forritið man hvar þú varst. | Haltu áfram þar sem þú hættir. | About the viewer, not the app |
+| Þú heldur áfram þar sem þú hættir. | Haltu áfram þar sem þú hættir. | Say it to them, don't describe them |
+| Þaðan sendirðu myndina í sjónvarpið með AirPlay. | Sendu yfir í tæki sem styðja AirPlay. | Nobody "sends the picture" |
+| Með AirPlay geturðu horft í sjónvarpinu. | Forritið styður AirPlay. | Nobody says "horfa í sjónvarpinu" |
+| Þú hækkar og lækkar í forritinu. | (nothing) | Obvious |
+| Útgáfa 0.5.3, ókeypis. | Útgáfa 0.5.3. | Obvious beside a download button |
+| Dagskrá næst ekki | Ekki er hægt að sækja dagskrána | A whole sentence, clear about what failed |
+| Hleð… | Augnablik… | What people say |
+| eftir 21 sekúndur | eftir 21 sekúndu | Singular after 1, 21, 31, but not 11 |
+
+Wording the owner has approved stays as it is. When unsure, show two or three choices and ask.
