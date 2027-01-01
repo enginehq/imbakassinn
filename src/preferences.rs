@@ -6,7 +6,7 @@ use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use crate::settings::Settings;
 use crate::{GUIDE_W, State, blue, icon_button, icons};
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("Bil", "Spila eða gera hlé"),
     ("← →", "15 sekúndur til baka eða áfram"),
     ("↑ ↓", "Hækka eða lækka"),
@@ -14,6 +14,7 @@ const KEYS: [(&str, &str); 10] = [
     ("L", "Fara í beina útsendingu"),
     ("N", "Næsti þáttur"),
     ("F", "Allur skjárinn"),
+    ("W", "Myndin fyllir gluggann"),
     ("P", "Lítill gluggi"),
     ("⌘F", "Leita"),
     ("⌘,", "Stillingar"),

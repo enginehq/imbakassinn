@@ -96,3 +96,14 @@ pub static CLOSE: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M6.500 6.500l11 11M17.500 6.500l-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
+/// A window the picture grows to fill, and one with its schedule back at the side.
+pub static FILL: Icon = Icon {
+    name: "fill",
+    view: 24.0,
+    body: r#"<rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.300 9.500L6.800 12l2.500 2.500M14.700 9.500l2.500 2.500-2.500 2.500M7 12h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static LEAVE_FILL: Icon = Icon {
+    name: "leave-fill",
+    view: 24.0,
+    body: r#"<rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15 5v14M17.300 9h1.400M17.300 12h1.400" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};

@@ -172,6 +172,8 @@ struct State {
     mini: Option<[f32; 4]>,
     /// The width the window is growing back to from a mini player, and when to stop waiting for it.
     growing: Option<(f32, f64)>,
+    /// The picture takes the whole window, as it does in full screen.
+    filled: bool,
     clock: f64,
     /// The controls over the picture, in full screen and the mini player.
     controls_until: f64,
@@ -230,6 +232,7 @@ impl State {
             show_series: Latest::default(),
             mini: None,
             growing: None,
+            filled: false,
             clock: 0.0,
             controls_until: 0.0,
             controls_shown: false,
@@ -405,6 +408,24 @@ impl State {
         self.settings_open = false;
         self.show_controls(tx.clock());
         tx.toggle_full_screen();
+    }
+
+    fn toggle_filled(&mut self, tx: &mut Tx) {
+        if self.mini.is_some() {
+            self.toggle_mini(tx);
+        }
+        // From full screen it goes to the window, filled.
+        let full = self.player.as_ref().is_some_and(TvPlayer::is_full_screen);
+        self.filled = full || !self.fills();
+        tx.set_full_screen(false);
+        self.browse.open = false;
+        self.settings_open = false;
+        self.show_controls(tx.clock());
+    }
+
+    /// Whether the picture fills the window now, and not a page opened over it.
+    fn fills(&self) -> bool {
+        self.filled && !self.browse.open && !self.settings_open
     }
 
     /// A small window above everything else, in the screen's bottom right corner.
@@ -900,7 +921,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     s.controls_shown = shown;
     if let Some(p) = &s.player {
-        p.hide_window_buttons(s.mini.is_some());
+        p.hide_window_buttons(s.mini.is_some() || s.fills() && !shown && !p.is_full_screen());
     }
     if clock >= s.save_at {
         s.save_at = clock + SAVE_S;
@@ -933,6 +954,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.mini.is_some() => s.toggle_mini(tx),
         Key::Escape if s.settings_open => s.settings_open = false,
         Key::Escape if s.browse.open => s.browse.back(),
+        Key::Escape if s.filled && !s.player.as_ref().is_some_and(TvPlayer::is_full_screen) => s.filled = false,
         Key::Escape => tx.set_full_screen(false),
         Key::Text(text) => match text.to_lowercase().as_str() {
             " " | "k" => s.toggle(),
@@ -941,6 +963,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             "n" => s.play_next(),
             "f" => s.toggle_full_screen(tx),
             "p" => s.toggle_mini(tx),
+            "w" => s.toggle_filled(tx),
             _ => return false,
         },
         _ => return false,
@@ -985,6 +1008,7 @@ fn help_with_key(button: &str, help: &str) -> String {
         "next-episode" => "N",
         "mini" => "P",
         "full-screen" => "F",
+        "fill" => "W",
         "browse" => "⌘F",
         "open-settings" | "close-settings" => "⌘,",
         "back" => "Esc",
@@ -1204,8 +1228,11 @@ fn controls(s: &State, cx: &Cx<State>, full: bool) -> El {
                 .on_press(State::toggle_full_screen),
         );
     } else {
+        let (fill, help) =
+            if s.fills() { (&icons::LEAVE_FILL, "Sýna dagskrána") } else { (&icons::FILL, "Fylla gluggann") };
         buttons = buttons
             .child(icon_button("mini", &icons::MINI, "Lítill gluggi", t.text).on_press(State::toggle_mini))
+            .child(icon_button("fill", fill, help, t.text).on_press(State::toggle_filled))
             .child(
                 icon_button("full-screen", &icons::FULL_SCREEN, "Allur skjárinn", t.text)
                     .on_press(State::toggle_full_screen),
@@ -1435,10 +1462,18 @@ fn full_view(s: &State, cx: &mut Cx<State>) -> El {
             el().key("picture").absolute(0.0, 0.0).size(w, h).child(picture(s, w, h))
                 .on_press(|s: &mut State, tx: &mut Tx| s.press_picture(tx.clock())),
         );
+    if !cx.is_full_screen() {
+        // The top edge still moves the window, and is darker behind the window's own buttons.
+        let mut top = el().key("top").absolute(0.0, 0.0).size(w, HEADER_H).window_drag();
+        if s.controls_shown {
+            top = top.gradient(Color::srgba(0x0000_00b0), Color::srgba(0));
+        }
+        root = root.child(top);
+    }
     if s.controls_shown {
         root = root.child(
             el().key("over").absolute(0.0, h - CONTROLS_H).size(w, CONTROLS_H).fill(Color::srgba(0x1414_14d9))
-                .child(controls(s, cx, true))
+                .child(controls(s, cx, cx.is_full_screen()))
                 // So that a near miss of a button doesn't put them away.
                 .on_press(|_: &mut State| {}),
         );
@@ -1503,7 +1538,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.mini.is_some() || growing {
         return mini_view(s, cx);
     }
-    if cx.is_full_screen() && !s.browse.open && !s.settings_open {
+    if s.fills() || cx.is_full_screen() && !s.browse.open && !s.settings_open {
         return full_view(s, cx);
     }
     let t = tok::theme(true);
@@ -1745,6 +1780,13 @@ const SCENES: &[(&str, fn(&mut State))] = &[
         s.controls_shown = true;
     }),
     #[cfg(debug_assertions)]
+    ("filled", |s| {
+        sample(s);
+        sample_show(s);
+        s.filled = true;
+        s.controls_shown = true;
+    }),
+    #[cfg(debug_assertions)]
     ("reminder", |s| {
         sample(s);
         let later = s.programmes[2].clone();
@@ -1936,6 +1978,24 @@ mod tests {
             let (_, y) = rt.find(&on).unwrap();
             assert!((HEADER_H..HEADER_H + 50.0).contains(&y), "way {i}: {y}");
         }
+    }
+
+    #[test]
+    fn the_picture_can_fill_the_window_and_leave_it_again() {
+        let mut state = State::new();
+        sample(&mut state);
+        let mut rt = Runtime::new(state, view, (1060.0, 557.0), Env::default());
+        press(&mut rt, "fill", 0.0);
+        assert!(rt.state.filled && rt.find("picture").is_some() && rt.find("day").is_none());
+        // A page opened over it goes back to it.
+        rt.update(|s, _| s.browse.show());
+        rt.frame(1.0);
+        assert!(rt.find("picture").is_none());
+        rt.update(|s, _| s.browse.back());
+        press(&mut rt, "fill", 2.0);
+        assert!(!rt.state.filled && rt.find("day").is_some());
+        rt.state.filled = true;
+        assert!(type_key(&mut rt.state, Key::Escape) && !rt.state.filled);
     }
 
     fn playing_id(s: &State) -> &str {

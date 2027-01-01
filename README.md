@@ -32,6 +32,7 @@ The settings, in the icon beside it, turn these on and off: remembering the chan
 | L | Live |
 | N | Next episode |
 | F | Full screen. Press the picture to hide the controls |
+| W | The picture fills the window, without the schedule |
 | P | Mini player, above other windows |
 | ⌘F | Search |
 | ⌘, | Settings |
