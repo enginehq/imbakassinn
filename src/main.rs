@@ -5,6 +5,7 @@ mod browse;
 mod catalog;
 mod guide;
 mod icons;
+mod matching;
 mod player;
 mod preferences;
 mod reminders;
@@ -60,6 +61,8 @@ const MINI: (f32, f32) = (400.0, 225.0);
 const MINI_SMALLEST: (f32, f32) = (256.0, 144.0);
 /// How long live waits for the viewer's own address before it settles for the plain one.
 const HOLD_S: f64 = 5.0;
+/// How much further behind the plain stream plays while the viewer's own gets ready.
+const ROOM_S: f64 = 12.0;
 const CONTROLS_H: f32 = 80.0;
 /// Where the controls have room for the volume slider too.
 const ROOMY_W: f32 = 600.0;
@@ -578,7 +581,12 @@ impl State {
     }
 
     fn load_plain(&mut self, address: String) {
-        self.load(&address);
+        // The viewer's own stream is a little later than the plain one. It can only take over without
+        // showing anything twice if the plain one stays back enough for it to have caught up.
+        let own_follows = self.geoblock && !self.signed_in && !self.settings.signed_out;
+        if let Some(p) = &mut self.player {
+            p.load_live(&address, if own_follows { ROOM_S } else { 0.0 });
+        }
         self.plain_live = Some(address);
     }
 
@@ -595,6 +603,7 @@ impl State {
             Answer::SignedIn(yes) => {
                 let new = yes && !self.signed_in;
                 self.signed_in = yes;
+                self.settings.signed_out = !yes;
                 if yes {
                     self.unlock();
                 }

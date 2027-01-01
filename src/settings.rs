@@ -28,6 +28,8 @@ pub struct Settings {
     pub volume: f32,
     pub muted: bool,
     pub subtitles: Option<bool>,
+    /// RÚV said last time that the viewer wasn't signed in.
+    pub signed_out: bool,
     /// The latest first.
     pub watched: Vec<Watched>,
     pub reminders: Vec<Reminder>,
@@ -44,6 +46,7 @@ impl Default for Settings {
             volume: 1.0,
             muted: false,
             subtitles: None,
+            signed_out: false,
             watched: Vec::new(),
             reminders: Vec::new(),
         }
