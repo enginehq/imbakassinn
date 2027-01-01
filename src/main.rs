@@ -4,6 +4,7 @@ mod account;
 mod guide;
 mod icons;
 mod player;
+mod tv_volume;
 
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use chrono::{DateTime, Datelike, Local, Months, NaiveDate, Utc};
 use account::{Account, Answer};
 use guide::{Channel, Episode, Programme, Stream};
 use player::{Playback, Timeline, TvPlayer};
+use tv_volume::Output;
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cursor, Cx, Drag, El, Icon, Latest, NativeView, Phase, PointerEvent, PopupItem, PopupMenu,
@@ -20,6 +22,8 @@ use rune::{
 const TICK: Duration = Duration::from_secs(1);
 /// Quicker while the sign-in window is open, so it shows its page as soon as that is ready.
 const SIGN_IN_TICK: Duration = Duration::from_millis(50);
+/// Quicker while a TV plays, so the slider keeps up with the one in the AirPlay menu.
+const TV_TICK: Duration = Duration::from_millis(250);
 /// The schedule's own `maxage`.
 const REFRESH_S: f64 = 600.0;
 const RETRY_S: f64 = 5.0;
@@ -95,8 +99,11 @@ struct State {
     /// Where on the timeline (0 to 1) the knob is being dragged, and where the pointer rests.
     dragging: Option<f64>,
     hovering: f64,
+    /// The app's own sound, for when this Mac plays it.
     volume: f32,
     muted: bool,
+    /// The TV that plays the sound instead, with its own volume.
+    output: Option<Output>,
     subtitles: Option<bool>,
     /// The viewer's own choice, kept when the stream reloads.
     want_subtitles: Option<bool>,
@@ -138,6 +145,7 @@ impl State {
             hovering: 0.0,
             volume: 1.0,
             muted: false,
+            output: None,
             subtitles: None,
             want_subtitles: None,
             refresh_at: REFRESH_S,
@@ -431,19 +439,57 @@ impl State {
         self.volume.powi(3)
     }
 
+    /// Where the slider stands.
+    fn level(&self) -> f32 {
+        match &self.output {
+            Some(output) => output.level,
+            None if self.muted => 0.0,
+            None => self.volume,
+        }
+    }
+
     fn is_silent(&self) -> bool {
-        self.muted || self.volume == 0.0
+        self.level() == 0.0
+    }
+
+    fn set_level(&mut self, level: f32) {
+        let level = level.clamp(0.0, 1.0);
+        let Some(output) = &mut self.output else { return self.set_sound(level, false) };
+        output.level = level;
+        if let Some(p) = &mut self.player {
+            p.set_output_level(level);
+        }
     }
 
     fn set_sound(&mut self, volume: f32, muted: bool) {
         (self.volume, self.muted) = (volume.clamp(0.0, 1.0), muted);
+        self.apply_sound();
+    }
+
+    /// A TV gets the full signal, so that its own volume is the only one that counts.
+    fn apply_sound(&self) {
         if let Some(p) = &self.player {
-            p.set_sound(self.gain(), self.muted);
+            match self.output {
+                Some(_) => p.set_sound(1.0, false),
+                None => p.set_sound(self.gain(), self.muted),
+            }
+        }
+    }
+
+    fn set_output(&mut self, output: Option<Output>) {
+        let moved = output.is_some() != self.output.is_some();
+        self.output = output;
+        if moved {
+            self.apply_sound();
         }
     }
 
     fn toggle_mute(&mut self) {
-        if self.is_silent() {
+        let silent = self.is_silent();
+        if self.output.is_some() {
+            let before = self.player.as_ref().map_or(1.0, TvPlayer::level_before_silence);
+            self.set_level(if silent { before } else { 0.0 });
+        } else if silent {
             // Unmuting has to be heard, also after the slider was dragged to nothing.
             self.set_sound(if self.volume == 0.0 { 1.0 } else { self.volume }, false);
         } else {
@@ -472,7 +518,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let signing_in = s.account.as_ref().is_some_and(Account::is_signing_in);
-    tx.wake_after(if signing_in { SIGN_IN_TICK } else { TICK });
+    tx.wake_after(match &s.output {
+        _ if signing_in => SIGN_IN_TICK,
+        Some(_) => TV_TICK,
+        None => TICK,
+    });
 
     let mut stream_error = None;
     match s.streams.take() {
@@ -507,6 +557,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             p.unload();
         }
     }
+    let output = s.player.as_mut().and_then(TvPlayer::output);
+    s.set_output(output);
     if let Some(p) = &mut s.player {
         s.on_tv = p.on_tv();
         if let Some(e) = stream_error {
@@ -638,16 +690,17 @@ fn scrub_bar(s: &State, cx: &Cx<State>) -> El {
 
 fn volume_bar(s: &State) -> El {
     let t = tok::theme(true);
-    let shown = if s.muted { 0.0 } else { s.volume };
+    let shown = s.level();
     let knob_x = shown * (VOLUME_W - KNOB);
     let fraction = |x: f32| ((x - KNOB / 2.0) / (VOLUME_W - KNOB)).clamp(0.0, 1.0);
     let track_y = (SCRUB_H - TRACK_H) / 2.0;
-    let percent = format!("Hljóðstyrkur {:.0}%", shown * 100.0);
+    let whose = s.output.as_ref().map_or("Hljóðstyrkur", |o| &o.name);
+    let percent = format!("{whose} {:.0}%", shown * 100.0);
 
     el().key("volume").role("slider").label("Hljóðstyrkur").size(VOLUME_W, SCRUB_H)
         .cursor(Cursor::Pointer).help(percent).help_above()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            s.set_sound(fraction(d.x), false);
+            s.set_level(fraction(d.x));
             tx.instant();
         })
         .child(
@@ -1263,6 +1316,20 @@ mod tests {
         rt.state.set_sound(0.0, false);
         rt.state.toggle_mute();
         assert_eq!((rt.state.volume, rt.state.muted), (1.0, false));
+    }
+
+    #[test]
+    fn the_slider_shows_the_tvs_volume_and_leaves_the_macs_alone() {
+        let mut s = State::new();
+        s.set_sound(0.6, true);
+        s.set_output(Some(Output { name: "Samsung The Frame".into(), level: 0.1 }));
+        assert_eq!((s.level(), s.is_silent()), (0.1, false));
+        s.set_level(0.3);
+        assert_eq!((s.level(), s.volume, s.muted), (0.3, 0.6, true));
+        s.toggle_mute();
+        assert!(s.is_silent());
+        s.set_output(None);
+        assert_eq!((s.level(), s.volume, s.muted), (0.0, 0.6, true));
     }
 
     #[test]

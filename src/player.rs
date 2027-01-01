@@ -19,6 +19,8 @@ use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::NativeView;
 
+use crate::tv_volume::{Output, TvVolume};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Playback {
     #[default]
@@ -42,6 +44,7 @@ pub struct TvPlayer {
     player: Retained<AVPlayer>,
     _view: Retained<AVPlayerView>,
     picker: Retained<AVRoutePickerView>,
+    tv_volume: TvVolume,
     /// Held while playing, so the Mac doesn't fall asleep and cut the TV off.
     awake: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -81,7 +84,7 @@ impl TvPlayer {
             );
             attach(picker_slot, &picker);
 
-            Some(Self { mtm, player, _view: view, picker, awake: None })
+            Some(Self { mtm, player, _view: view, picker, tv_volume: TvVolume::default(), awake: None })
         }
     }
 
@@ -118,6 +121,19 @@ impl TvPlayer {
             self.player.setVolume(gain);
             self.player.setMuted(muted);
         }
+    }
+
+    /// The device picked in the AirPlay menu, or `None` when the sound comes from this Mac.
+    pub fn output(&mut self) -> Option<Output> {
+        self.tv_volume.read(&self.player)
+    }
+
+    pub fn set_output_level(&mut self, level: f32) {
+        self.tv_volume.set(&self.player, level);
+    }
+
+    pub fn level_before_silence(&self) -> f32 {
+        self.tv_volume.before_silence()
     }
 
     pub fn timeline(&self) -> Option<Timeline> {
